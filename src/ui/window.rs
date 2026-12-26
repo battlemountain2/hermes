@@ -119,15 +119,31 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
         BrowserEvent::FocusChanged {
             depth,
             position: Some(position),
-        } if preview_for_selection.is_open() => {
+        } => {
             if let Some(entry) = weak_controller
                 .upgrade()
                 .and_then(|browser| browser.entry_at(depth, position))
             {
                 if entry.is_directory() {
-                    preview_for_selection.close();
+                    if preview_for_selection.is_open() {
+                        preview_for_selection.close();
+                    }
                 } else {
                     preview_for_selection.show(entry);
+                }
+            }
+        }
+        BrowserEvent::EntriesReplaced { depth, entries } => {
+            if preview_for_selection.is_open() || entries.len() == 1 {
+                if let Some(entry) = entries.first().filter(|e| !e.is_directory()).cloned() {
+                    if weak_controller
+                        .upgrade()
+                        .and_then(|b| b.active_location())
+                        .is_some()
+                        && depth == 0
+                    {
+                        preview_for_selection.show(entry);
+                    }
                 }
             }
         }

@@ -497,7 +497,8 @@ impl ThemeManager {
         }
         self.provider.load_from_string(&css);
         self.applied_tokens.replace(Some(tokens.clone()));
-        crate::assets::set_primary_icon_color(&tokens.accent);
+        let light_accent = blend(&tokens.accent, "#eef2f8", 0.34);
+        crate::assets::set_primary_icon_color(&light_accent);
         crate::assets::set_text_icon_color(&tokens.text);
         crate::assets::set_danger_icon_color(&tokens.danger);
         install_source_style_scheme(tokens);
@@ -933,13 +934,14 @@ fn source_style_scheme_xml(tokens: &ThemeTokens) -> String {
 }
 
 fn tokens_css(tokens: &ThemeTokens, interface_font: &str) -> String {
-    let font_family = if interface_font == "jetbrains" {
+    let mono_family = if interface_font == "jetbrains" {
         r#""JetBrains Mono", "JetBrainsMono Nerd Font", monospace"#
     } else {
-        r#""Maple Mono Normal", "JetBrains Mono", monospace"#
+        r#""Geist Mono", "JetBrains Mono", monospace"#
     };
+    let ui_family = r#""Geist", "Inter", "Noto Sans", sans-serif"#;
     format!(
-        "@define-color theme_bg {};\n@define-color theme_surface {};\n@define-color theme_text {};\n@define-color theme_accent {};\n@define-color theme_danger {};\n@define-color theme_muted {};\n@define-color theme_highlight {};\n@define-color theme_border {};\n@define-color theme_dim_text {};\nwindow, .preview-text, .preview-text text, .monospace, .search-filter-shortcut, .grid-thumbnail-value {{ font-family: {}; }}\n",
+        "@define-color theme_bg {};\n@define-color theme_surface {};\n@define-color theme_text {};\n@define-color theme_accent {};\n@define-color theme_danger {};\n@define-color theme_muted {};\n@define-color theme_highlight {};\n@define-color theme_border {};\n@define-color theme_dim_text {};\nwindow {{ font-family: {}; }}\n.preview-text, .preview-text text, .monospace, .search-filter-shortcut, .grid-thumbnail-value {{ font-family: {}; }}\n",
         tokens.background,
         tokens.surface,
         tokens.text,
@@ -949,7 +951,8 @@ fn tokens_css(tokens: &ThemeTokens, interface_font: &str) -> String {
         tokens.highlight,
         tokens.border,
         tokens.dim_text,
-        font_family,
+        ui_family,
+        mono_family,
     )
 }
 
