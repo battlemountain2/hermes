@@ -146,6 +146,8 @@ fn noctalia_monitor_debounces_replacement_and_recovers_without_overriding_other_
         themes: RefCell::new(builtins()),
         preferences: RefCell::new(Preferences::default()),
         applied_tokens: RefCell::new(None),
+        matcha_monitor: RefCell::new(None),
+        pending_matcha_refresh: RefCell::new(None),
         omarchy_available: false,
         omarchy_monitor: RefCell::new(None),
         pending_omarchy_refresh: RefCell::new(None),
@@ -316,4 +318,13 @@ fn noctalia_monitor_debounces_replacement_and_recovers_without_overriding_other_
         "watchers do not retain the manager"
     );
     pump(Duration::from_millis(200));
+}
+
+#[test]
+fn wallpaper_palette_rejects_partial_or_invalid_template_output() {
+    let source = include_str!("../../../data/themes/matcha-dark.toml");
+    let live = super::parse_matcha(source).expect("generated palette");
+    assert_eq!(live.name, "Matcha Wallpaper");
+    assert!(super::parse_matcha("name='partial'").is_none());
+    assert!(super::parse_matcha(&source.replace(&live.accent, "invalid-color")).is_none());
 }

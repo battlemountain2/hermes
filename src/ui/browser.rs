@@ -2404,13 +2404,13 @@ impl ViewState {
         let last = locations.len().saturating_sub(1);
         for (index, crumb) in locations.into_iter().enumerate() {
             if index > 0 && !(starts_at_root && index == 1) {
-                let separator = gtk::Label::new(Some("/"));
+                let separator = crate::assets::text_icon(crate::assets::icons::CHEVRON_RIGHT, 13);
                 separator.add_css_class("breadcrumb-separator");
                 self.breadcrumbs.append(&separator);
             }
 
             let label = if crumb == home {
-                "~".to_owned()
+                "Home".to_owned()
             } else {
                 crumb.display_name()
             };

@@ -30,7 +30,7 @@ use super::{
     trails::TabBar,
 };
 
-const SIDEBAR_WIDTH: i32 = 208;
+const SIDEBAR_WIDTH: i32 = 220;
 const MIN_SIDEBAR_WIDTH: i32 = 176;
 const SIDEBAR_TRANSITION: Duration = Duration::from_millis(300);
 
@@ -287,8 +287,7 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
         .tooltip_text("Search (Ctrl+K)")
         .build();
     let search_icon = crate::assets::text_icon(crate::assets::icons::SEARCH, 16);
-    search_icon.set_halign(gtk::Align::End);
-    search_icon.set_hexpand(true);
+    search_icon.set_halign(gtk::Align::Center);
     search_button.set_child(Some(&search_icon));
     search_button.add_css_class("header-action");
     search_button.add_css_class("search-action");
@@ -312,6 +311,33 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
     close_window.connect_clicked(move |_| closing_window.close());
     let header_actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     header_actions.add_css_class("header-actions");
+    let quick_look = gtk::Button::builder().tooltip_text(if matcha_session() { "Quick Look · Space" } else { "Quick Look · Ctrl+Space" }).build();
+    quick_look.add_css_class("header-action");
+    quick_look.set_child(Some(&crate::assets::text_icon(crate::assets::icons::EYE, 18)));
+    quick_look.set_sensitive(false);
+    let weak_button = quick_look.downgrade();
+    let weak_browser = Rc::downgrade(&controller);
+    controller.observe(move |event| {
+        if matches!(event, BrowserEvent::FocusChanged { .. } | BrowserEvent::ColumnsTruncated { .. }
+            | BrowserEvent::TabRestored { .. } | BrowserEvent::ColumnAdded { .. })
+            && let (Some(button), Some(browser)) = (weak_button.upgrade(), weak_browser.upgrade())
+        {
+            button.set_sensitive(browser.focused_entry().is_some());
+        }
+    });
+    let quick_browser = controller.clone();
+    let quick_preview = preview.clone();
+    quick_look.connect_clicked(move |_| {
+        let entry = quick_browser.focused_entry();
+        if open_matcha_preview(entry.as_ref()) {
+            quick_preview.close();
+        } else {
+            quick_preview.toggle(entry);
+        }
+    });
+    let quick_action = quick_look.clone();
+    music_toggle.connect_toggled(move |toggle| quick_action.set_visible(!toggle.is_active()));
+    header_actions.append(&quick_look);
     header_actions.append(&search_button);
     header_actions.append(&tab_bar.new_button());
     header_actions.append(&appearance);
@@ -894,8 +920,18 @@ fn install_keyboard_navigation(
         if key == gtk::gdk::Key::Delete && !view.filter_has_focus() && view.confirm_delete(shift) {
             return glib::Propagation::Stop;
         }
-        if key == gtk::gdk::Key::space && !alt && !control && !view.filter_has_focus() {
-            preview.toggle(browser.focused_entry());
+        // Route local selections to Quick Look without stealing Space from editors.
+        if key == gtk::gdk::Key::space && !alt && !shift && !view.filter_has_focus()
+            && !modifiers.contains(gtk::gdk::ModifierType::SUPER_MASK)
+            && !gtk::prelude::RootExt::focus(&dialog_parent).is_some_and(|focus|
+                focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>())
+        {
+            let entry = browser.focused_entry();
+            if (control || matcha_session()) && open_matcha_preview(entry.as_ref()) {
+                preview.close();
+            } else {
+                preview.toggle(entry);
+            }
             return glib::Propagation::Stop;
         }
         if key == gtk::gdk::Key::Escape && preview.is_open() {
@@ -1268,7 +1304,7 @@ impl SidebarState {
             let folders: Vec<_> = self.recent_folders.borrow().iter().cloned().collect();
             if !folders.is_empty() {
                 self.append_separator();
-                self.append_heading("RECENT FOLDERS");
+                self.append_heading("Recent folders");
                 for location in folders {
                     self.append_recent_folder_place(&location);
                 }
@@ -1277,7 +1313,7 @@ impl SidebarState {
 
         if self.theme_manager.show_recent_files() {
             self.append_separator();
-            self.append_heading("RECENT");
+            self.append_heading("Recent");
             self.append_recent_place("Today", "modified:today");
             self.append_recent_place("Yesterday", "modified:yesterday");
         }
@@ -1292,7 +1328,7 @@ impl SidebarState {
             .cloned()
             .collect::<Vec<_>>();
         self.append_separator();
-        self.append_heading("PINNED");
+        self.append_heading("Pinned");
         for (location, name) in &pinned {
             self.append_pin_insertion_zone(Some(location.clone()), false);
             self.append_pinned_place(name, location.clone());
@@ -1316,7 +1352,7 @@ impl SidebarState {
             .collect();
         if !volumes.is_empty() || !mounts.is_empty() {
             self.append_separator();
-            self.append_heading("DEVICES");
+            self.append_heading("Devices");
             for volume in volumes {
                 self.append_volume(volume);
             }
@@ -2513,4 +2549,23 @@ fn load_styles() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
+}
+
+
+fn open_matcha_preview(entry: Option<&crate::model::FileEntry>) -> bool {
+    let Some(path) = entry.and_then(|item| item.location.native_path()) else { return false };
+    let Ok(mut child) = std::process::Command::new("matcha-quicklook").arg(path).spawn() else {
+        return false;
+    };
+    std::thread::spawn(move || { let _ = child.wait(); });
+    true
+}
+
+fn matcha_session() -> bool {
+    std::env::var_os("MATCHA_SOCKET").is_some()
+        || std::env::var_os("MATCHA_NESTED").is_some()
+        || glib::host_name().eq_ignore_ascii_case("matcha")
+        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|list| {
+            list.split(':').any(|name| name.eq_ignore_ascii_case("matcha"))
+        })
 }
