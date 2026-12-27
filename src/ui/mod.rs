@@ -6,6 +6,8 @@ mod browser_modes;
 pub mod folder_tree;
 mod motion;
 mod music;
+mod positions;
+mod quick_look;
 mod seek;
 pub mod preview;
 pub mod recent_folders;

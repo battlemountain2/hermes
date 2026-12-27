@@ -288,29 +288,51 @@ headerbar {
 headerbar .location-control { margin: 0 12px; }
 headerbar button image, headerbar togglebutton image { color: alpha(#f5f5f7, 0.82); }
 headerbar button:hover image, headerbar togglebutton:checked image { color: #ffffff; }
-.tab-strip, .file-tabs {
-  background-color: alpha(#232327, 0.78);
-  border-bottom: 1px solid alpha(white, 0.06);
-  padding: 2px 8px;
+.tab-strip {
+  min-height: 32px;
+  padding: 0;
+  background: alpha(@theme_surface, 0.94);
+  border-bottom: 1px solid alpha(@theme_border, 0.48);
+  box-shadow: none;
 }
-.file-tab {
-  border-radius: 7px;
-  margin: 3px 3px;
+.tab-strip viewport, .tab-strip .tab-strip-content {
+  padding: 2px 8px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.tab-strip .file-tab {
   min-height: 26px;
-  padding: 0 10px;
+  margin: 0 2px;
+  padding: 0 2px 0 6px;
+  border-radius: 7px;
+  color: @theme_dim_text;
   background: transparent;
   border: none;
   box-shadow: none;
-  color: alpha(#f5f5f7, 0.62);
 }
-.file-tab:hover { background: alpha(white, 0.07); color: #f5f5f7; }
-.file-tab.active {
-  background: alpha(white, 0.13);
+.tab-strip .file-tab:hover { background: alpha(@theme_highlight, 0.46); color: @theme_text; }
+.tab-strip .file-tab.active {
+  background: @theme_highlight;
+  color: @theme_text;
+}
+.tab-strip .file-tab.drop-before { box-shadow: inset 2px 0 @theme_accent; }
+.tab-strip .file-tab.drop-after { box-shadow: inset -2px 0 @theme_accent; }
+.tab-strip .file-tab-select,
+.tab-strip .file-tab-close,
+.tab-strip .tab-strip-new {
+  min-height: 26px;
   border: none;
-  box-shadow: 0 1px 2px alpha(black, 0.22);
-  color: #ffffff;
+  background: transparent;
+  box-shadow: none;
 }
-.file-tab.active .file-tab-select { font-weight: 600; }
+.tab-strip .file-tab-close { min-width: 26px; }
+.tab-strip .file-tab-close image { opacity: 0.45; }
+.tab-strip .file-tab:hover .file-tab-close image,
+.tab-strip .file-tab.active .file-tab-close image,
+.tab-strip .file-tab-close:focus-visible image { opacity: 0.88; }
+.tab-strip .file-tab-close:hover, .tab-strip .tab-strip-new:hover { background: @theme_muted; }
+.tab-strip .file-tab.active .file-tab-select { font-weight: 600; }
 .breadcrumbs { min-height: 30px; }
 .breadcrumb { padding: 2px 7px; border-radius: 6px; font-weight: 500; border: none; box-shadow: none; color: alpha(#f5f5f7, 0.72); }
 .breadcrumb.current { color: #ffffff; font-size: 14px; font-weight: 650; }
@@ -383,6 +405,7 @@ paned > separator {
 .status-bar {
   color: alpha(#f5f5f7, 0.58);
   font-size: 11.5px;
+  padding: 4px 14px 5px;
   background-color: alpha(#232327, 0.88);
   border-top: 1px solid alpha(white, 0.065);
 }

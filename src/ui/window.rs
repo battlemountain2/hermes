@@ -25,6 +25,7 @@ use super::{
     browser_modes::{BrowserDensity, BrowserMode},
     motion::{animations_enabled, emphasized_deceleration},
     preview::PreviewDrawer,
+    quick_look::{self, matcha_session},
     search::SearchDialog,
     theme::ThemeManager,
     trails::TabBar,
@@ -128,7 +129,8 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
                     if preview_for_selection.is_open() {
                         preview_for_selection.close();
                     }
-                } else {
+                } else if !quick_look::is_open() {
+                    // Quick Look already shows the file it moved us to.
                     preview_for_selection.show(entry);
                 }
             }
@@ -152,7 +154,10 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
 
     let header = gtk::HeaderBar::new();
     header.set_show_title_buttons(false);
-    header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+    // Hidden, so the path may run past the middle of the window.
+    let no_title = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    no_title.set_visible(false);
+    header.set_title_widget(Some(&no_title));
     let music_toggle = gtk::ToggleButton::builder()
         .tooltip_text("Music player · Ctrl+M")
         .build();
@@ -258,6 +263,7 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
                 | BrowserEvent::EntriesReplaced { .. }
                 | BrowserEvent::EntriesSpliced { .. }
                 | BrowserEvent::SelectionSetChanged { .. }
+                | BrowserEvent::SelectionEdited
                 | BrowserEvent::FocusChanged { .. }
                 | BrowserEvent::ColumnAdded { .. }
                 | BrowserEvent::ColumnsTruncated { .. }
@@ -283,7 +289,7 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
             context_status_bar.update_item_count(total_items);
             context_status_bar.update_selection(selected_items, selected_bytes);
 
-            if !matches!(event, BrowserEvent::SelectionSetChanged { .. }) {
+            if !matches!(event, BrowserEvent::SelectionSetChanged { .. } | BrowserEvent::SelectionEdited) {
                 if let Some(path) = context_controller
                     .active_location()
                     .as_ref()
@@ -343,12 +349,12 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
     });
     let quick_browser = controller.clone();
     let quick_preview = preview.clone();
+    let quick_view = browser.clone();
     quick_look.connect_clicked(move |_| {
-        let entry = quick_browser.focused_entry();
-        if open_matcha_preview(entry.as_ref()) {
+        if quick_look::open(&quick_view) {
             quick_preview.close();
         } else {
-            quick_preview.toggle(entry);
+            quick_preview.toggle(quick_browser.focused_entry());
         }
     });
     let quick_action = quick_look.clone();
@@ -942,11 +948,10 @@ fn install_keyboard_navigation(
             && !gtk::prelude::RootExt::focus(&dialog_parent).is_some_and(|focus|
                 focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>())
         {
-            let entry = browser.focused_entry();
-            if (control || matcha_session()) && open_matcha_preview(entry.as_ref()) {
+            if (control || matcha_session()) && quick_look::open(&view) {
                 preview.close();
             } else {
-                preview.toggle(entry);
+                preview.toggle(browser.focused_entry());
             }
             return glib::Propagation::Stop;
         }
@@ -1268,7 +1273,7 @@ struct SidebarState {
     view: BrowserView,
     browser: Rc<Browser>,
     volume_monitor: gio::VolumeMonitor,
-    place_order: RefCell<Vec<&'static str>>,
+    place_order: RefCell<Vec<String>>,
     pinned_places: RefCell<Vec<(Location, String)>>,
     place_rows: RefCell<Vec<(Location, gtk::Button)>>,
     theme_manager: Rc<ThemeManager>,
@@ -1296,25 +1301,46 @@ impl SidebarState {
         }
         self.place_rows.borrow_mut().clear();
 
-        for place in self.place_order.borrow().clone() {
-            match place {
-                "home" => self.append_reorderable_place(
-                    "home",
-                    crate::assets::icons::HOME,
-                    "Home",
-                    Location::local(home_directory()),
-                ),
-                "trash" => self.append_trash_place(),
-                id => {
-                    if let Some((icon, name, directory)) = standard_place(id)
-                        && let Some(path) = glib::user_special_dir(directory)
-                            .filter(|path| should_show_standard_place(id, path, &home_directory()))
-                    {
-                        self.append_reorderable_place(id, icon, name, Location::local(path));
+        let pinned: Vec<_> = self.pinned_places.borrow().iter()
+            .filter(|(location, _)| !is_standard_place_location(location))
+            .map(|(location, name)| (favorite_key(location), location.clone(), name.clone()))
+            .collect();
+        let order = {
+            let mut order = self.place_order.borrow_mut();
+            order.retain(|id| !id.starts_with("hermes-pin:") || pinned.iter().any(|(key, _, _)| key == id));
+            for (key, _, _) in &pinned {
+                if !order.contains(key) {
+                    order.push(key.clone());
+                }
+            }
+            order.clone()
+        };
+        self.append_heading("Favorites");
+        for id in order {
+            if let Some((_, location, name)) = pinned.iter().find(|(key, _, _)| *key == id) {
+                self.append_pin_insertion_zone(Some(location.clone()), false);
+                self.append_pinned_place(name, location.clone());
+            } else {
+                match id.as_str() {
+                    "home" => self.append_reorderable_place(
+                        "home",
+                        crate::assets::icons::HOME,
+                        "Home",
+                        Location::local(home_directory()),
+                    ),
+                    "trash" => self.append_trash_place(),
+                    id => {
+                        if let Some((icon, name, directory)) = standard_place(id)
+                            && let Some(path) = glib::user_special_dir(directory)
+                                .filter(|path| should_show_standard_place(id, path, &home_directory()))
+                        {
+                            self.append_reorderable_place(id, icon, name, Location::local(path));
+                        }
                     }
                 }
             }
         }
+        self.append_pin_insertion_zone(None, false);
 
         if self.theme_manager.show_recent_folders() {
             let folders: Vec<_> = self.recent_folders.borrow().iter().cloned().collect();
@@ -1333,23 +1359,6 @@ impl SidebarState {
             self.append_recent_place("Today", "modified:today");
             self.append_recent_place("Yesterday", "modified:yesterday");
         }
-
-        self.append_separator();
-
-        let pinned = self
-            .pinned_places
-            .borrow()
-            .iter()
-            .filter(|(location, _)| !is_standard_place_location(location))
-            .cloned()
-            .collect::<Vec<_>>();
-        self.append_separator();
-        self.append_heading("Pinned");
-        for (location, name) in &pinned {
-            self.append_pin_insertion_zone(Some(location.clone()), false);
-            self.append_pinned_place(name, location.clone());
-        }
-        self.append_pin_insertion_zone(None, pinned.is_empty());
 
         let volumes = self.volume_monitor.volumes();
         let mounts: Vec<_> = self
@@ -1397,11 +1406,25 @@ impl SidebarState {
             .into_iter()
             .filter(|(location, _)| !is_standard_place_location(location))
             .collect();
-        if !insert_pinned_places(&mut places, folders, before.as_ref()) {
+        let folders: Vec<_> = folders;
+        let keys: Vec<_> = folders.iter().map(|(location, _)| favorite_key(location)).collect();
+        if keys.is_empty() || before.as_ref().is_some_and(|location| keys.contains(&favorite_key(location))) {
             return;
         }
-        save_pinned_places(places.clone());
+        if insert_pinned_places(&mut places, folders, before.as_ref()) {
+            save_pinned_places(places.clone());
+        }
         drop(places);
+        {
+            let mut order = self.place_order.borrow_mut();
+            order.retain(|key| !keys.contains(key));
+            let index = before.as_ref().and_then(|location| {
+                let target = favorite_key(location);
+                order.iter().position(|key| *key == target)
+            }).unwrap_or(order.len());
+            order.splice(index..index, keys);
+            save_place_order(order.clone());
+        }
         self.rebuild();
     }
 
@@ -1510,6 +1533,9 @@ impl SidebarState {
     fn unpin_location(self: &Rc<Self>, location: &Location) {
         if remove_pinned_place(&mut self.pinned_places.borrow_mut(), location) {
             save_pinned_places(self.pinned_places.borrow().clone());
+            let removed = favorite_key(location);
+            self.place_order.borrow_mut().retain(|key| *key != removed);
+            save_place_order(self.place_order.borrow().clone());
             self.rebuild();
         }
     }
@@ -1607,14 +1633,13 @@ impl SidebarState {
         self.widget.append(&row);
     }
 
-    fn install_reorder_controllers(self: &Rc<Self>, row: &gtk::Button, id: &'static str) {
+    fn install_reorder_controllers(self: &Rc<Self>, row: &gtk::Button, id: &str) {
         let drag = gtk::DragSource::builder()
             .actions(gtk::gdk::DragAction::MOVE)
             .build();
+        let source_id = id.to_owned();
         drag.connect_prepare(move |_, _, _| {
-            Some(gtk::gdk::ContentProvider::for_value(
-                &id.to_string().to_value(),
-            ))
+            Some(gtk::gdk::ContentProvider::for_value(&source_id.to_value()))
         });
         let dragged_row = row.clone();
         drag.connect_drag_begin(move |_, _| {
@@ -1632,17 +1657,14 @@ impl SidebarState {
         drop.connect_accept(|_, offered| sidebar_reorder_formats(&offered.formats()));
         let weak_state = Rc::downgrade(self);
         let target_row = row.clone();
+        let target_id = id.to_owned();
         drop.connect_drop(move |_, value, _, y| {
             let Ok(source) = value.get::<String>() else {
                 return false;
             };
             let after = y >= f64::from(target_row.height()) / 2.0;
             if let Some(state) = weak_state.upgrade() {
-                if !state.place_order.borrow().contains(&source.as_str()) {
-                    return false;
-                }
-                state.reorder_place(&source, id, after);
-                return true;
+                return state.reorder_place(&source, &target_id, after);
             }
             false
         });
@@ -1651,7 +1673,7 @@ impl SidebarState {
 
     fn append_reorderable_place(
         self: &Rc<Self>,
-        id: &'static str,
+        id: &str,
         icon: &str,
         name: &str,
         location: Location,
@@ -1692,12 +1714,13 @@ impl SidebarState {
         self.widget.append(&row);
     }
 
-    fn reorder_place(self: &Rc<Self>, source: &str, target: &str, after: bool) {
+    fn reorder_place(self: &Rc<Self>, source: &str, target: &str, after: bool) -> bool {
         let changed = reorder_places(&mut self.place_order.borrow_mut(), source, target, after);
         if changed {
             save_place_order(self.place_order.borrow().clone());
             self.rebuild();
         }
+        changed
     }
 
     fn append_separator(&self) {
@@ -1900,18 +1923,9 @@ impl SidebarState {
 
     fn append_pinned_place(self: &Rc<Self>, name: &str, location: Location) {
         let row = self.append_place(crate::assets::icons::FOLDER, name, location.clone());
-        let drag = gtk::DragSource::builder()
-            .actions(gtk::gdk::DragAction::MOVE)
-            .build();
-        let uri = location
-            .native_path()
-            .map(gio::File::for_path)
-            .unwrap_or_else(|| gio::File::for_uri(location.uri_value().unwrap_or_default()))
-            .uri();
-        drag.connect_prepare(move |_, _, _| {
-            Some(gtk::gdk::ContentProvider::for_value(&format!("hermes-pin:{uri}").to_value()))
-        });
-        row.add_controller(drag);
+        row.add_css_class("reorderable");
+        row.set_cursor_from_name(Some("grab"));
+        self.install_reorder_controllers(&row, &favorite_key(&location));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
         menu.add_css_class("folder-context-menu");
         let unpin = sidebar_context_option(crate::assets::icons::PIN, "Unpin", false);
@@ -2174,15 +2188,15 @@ fn select_sidebar_row(sidebar: &gtk::Box, selected: &gtk::Button) {
     selected.add_css_class("active");
 }
 
-fn reorder_places(order: &mut Vec<&'static str>, source: &str, target: &str, after: bool) -> bool {
+fn reorder_places<T: AsRef<str>>(order: &mut Vec<T>, source: &str, target: &str, after: bool) -> bool {
     if source == target {
         return false;
     }
-    let Some(source_index) = order.iter().position(|place| *place == source) else {
+    let Some(source_index) = order.iter().position(|place| place.as_ref() == source) else {
         return false;
     };
     let source = order.remove(source_index);
-    let Some(target_index) = order.iter().position(|place| *place == target) else {
+    let Some(target_index) = order.iter().position(|place| place.as_ref() == target) else {
         order.insert(source_index, source);
         return false;
     };
@@ -2435,54 +2449,37 @@ fn place_order_path() -> PathBuf {
     glib::user_config_dir().join("strata/sidebar-order")
 }
 
-fn load_place_order() -> Vec<&'static str> {
-    const DEFAULT: [&str; 8] = [
-        "home",
-        "trash",
-        "desktop",
-        "documents",
-        "downloads",
-        "music",
-        "pictures",
-        "videos",
-    ];
-    let mut order = std::fs::read_to_string(place_order_path())
-        .ok()
-        .map(|contents| {
-            contents
-                .lines()
-                .filter_map(|line| match line {
-                    "home" => Some("home"),
-                    "trash" => Some("trash"),
-                    "desktop" => Some("desktop"),
-                    "documents" => Some("documents"),
-                    "downloads" => Some("downloads"),
-                    "music" => Some("music"),
-                    "pictures" => Some("pictures"),
-                    "videos" => Some("videos"),
-                    _ => None,
-                })
-                .collect::<Vec<&'static str>>()
-        })
-        .unwrap_or_default();
-    for id in DEFAULT {
-        if !order.contains(&id) {
-            order.push(id);
+fn favorite_key(location: &Location) -> String {
+    let file = location.native_path().map(gio::File::for_path)
+        .unwrap_or_else(|| gio::File::for_uri(location.uri_value().unwrap_or_default()));
+    format!("hermes-pin:{}", file.uri())
+}
+
+fn load_place_order() -> Vec<String> {
+    const DEFAULT: [&str; 8] = ["home", "trash", "desktop", "documents", "downloads", "music", "pictures", "videos"];
+    let mut order = Vec::new();
+    let contents = std::fs::read_to_string(place_order_path()).unwrap_or_default();
+    for line in contents.lines().filter(|line| DEFAULT.contains(line) || line.starts_with("hermes-pin:"))
+        .chain(DEFAULT)
+    {
+        if !order.iter().any(|key| key == line) {
+            order.push(line.to_owned());
         }
     }
     order
 }
 
-fn save_place_order(order: Vec<&'static str>) {
+fn save_place_order(order: Vec<String>) {
     let path = place_order_path();
-    gio::spawn_blocking(move || {
-        let Some(parent) = path.parent() else {
-            return;
-        };
-        if std::fs::create_dir_all(parent).is_ok() {
-            let _ = std::fs::write(path, format!("{}\n", order.join("\n")));
+    if let Some(parent) = path.parent() {
+        if let Err(error) = std::fs::create_dir_all(parent)
+            .map_err(|error| error.to_string())
+            .and_then(|()| glib::file_set_contents(&path, format!("{}\n", order.join("\n")).as_bytes())
+                .map_err(|error| error.to_string()))
+        {
+            tracing::warn!(%error, "could not save sidebar order");
         }
-    });
+    }
 }
 
 fn load_pinned_places() -> Vec<(Location, String)> {
@@ -2565,23 +2562,4 @@ fn load_styles() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
-}
-
-
-fn open_matcha_preview(entry: Option<&crate::model::FileEntry>) -> bool {
-    let Some(path) = entry.and_then(|item| item.location.native_path()) else { return false };
-    let Ok(mut child) = std::process::Command::new("matcha-quicklook").arg(path).spawn() else {
-        return false;
-    };
-    std::thread::spawn(move || { let _ = child.wait(); });
-    true
-}
-
-fn matcha_session() -> bool {
-    std::env::var_os("MATCHA_SOCKET").is_some()
-        || std::env::var_os("MATCHA_NESTED").is_some()
-        || glib::host_name().eq_ignore_ascii_case("matcha")
-        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|list| {
-            list.split(':').any(|name| name.eq_ignore_ascii_case("matcha"))
-        })
 }

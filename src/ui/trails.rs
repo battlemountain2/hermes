@@ -38,7 +38,7 @@ impl TabBar {
         capture_view: Rc<dyn Fn() -> TrailViewState>,
         activate_tab: Rc<dyn Fn(Trail)>,
     ) -> Rc<Self> {
-        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         tabs.add_css_class("tab-strip-content");
         tabs.set_valign(gtk::Align::Center);
         tabs.set_halign(gtk::Align::Start);
@@ -47,7 +47,7 @@ impl TabBar {
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
-            .height_request(40)
+            .height_request(32)
             .overlay_scrolling(true)
             .build();
         root.add_css_class("tab-strip");
@@ -149,7 +149,8 @@ impl TabBar {
         let old_order: Vec<_> = previous.iter().map(|(_, item)| item.clone()).collect();
         let mut rendered = Vec::with_capacity(tabs.len());
         let mut rebuilt = 0usize;
-        self.root.set_visible(!tabs.is_empty());
+        self.root.set_visible(tabs.len() > 1);
+        self.new_button.set_visible(tabs.len() <= 1);
         for tab in &tabs {
             let existing = previous.iter().position(|(old, _)| old.id == tab.id && old.name == tab.name && old.location.as_ref() == tab.active_location());
             let item = if let Some(position) = existing {
