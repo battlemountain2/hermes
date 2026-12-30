@@ -22,7 +22,7 @@ impl Request {
             kind: EntryKind::File,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None,
+            music_tags: None, trash_info: None,
         }));
         (self.emit)(DirectoryEvent::Batch {
             request_id: self.directory.id,
@@ -80,7 +80,7 @@ impl FileSource for GeneratedSource {
     }
 }
 
-fn probe(view: &BrowserView) -> (gtk::Stack, gtk::Spinner, gtk::StringList, gtk::Label) {
+fn probe(view: &BrowserView) -> (gtk::Stack, gtk::Spinner, gio::ListModel, gtk::Label) {
     if view.view_mode() == BrowserMode::Columns {
         let columns = view.state.columns.borrow();
         let column = columns
@@ -89,11 +89,13 @@ fn probe(view: &BrowserView) -> (gtk::Stack, gtk::Spinner, gtk::StringList, gtk:
         (
             column.presentation.stack.clone(),
             column.spinner.clone(),
-            column.model.clone(),
+            column.model.clone().upcast(),
             column.presentation.message.clone(),
         )
     } else {
-        super::super::browser_modes::tests::load_probe(&view.state.mode_views.borrow())
+        let (stack, spinner, model, message) =
+            super::super::browser_modes::tests::load_probe(&view.state.mode_views.borrow());
+        (stack, spinner, model.upcast(), message)
     }
 }
 

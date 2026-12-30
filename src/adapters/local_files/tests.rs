@@ -192,7 +192,7 @@ fn music_entry() -> FileEntry {
         kind: EntryKind::File,
         size: MetadataValue::Known(100),
         modified_unix_seconds: MetadataValue::Known(10),
-        music_tags: None,
+        music_tags: None, trash_info: None,
     }))
 }
 

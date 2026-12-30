@@ -516,9 +516,7 @@ impl NavigationState {
         column.preferences = preferences;
         column.sort_explicit = true;
         column.automatic_track = false;
-        column
-            .entries
-            .sort_unstable_by(|left, right| compare_entries(left, right, preferences));
+        sort_entries_with_keys(&mut column.entries, preferences);
         column.selected = selected_location.and_then(|location| {
             column
                 .entries
@@ -570,9 +568,7 @@ impl NavigationState {
             return None;
         }
         if !column.relevance_order() {
-            column
-                .entries
-                .sort_unstable_by(|left, right| compare_entries(left, right, column.preferences));
+            sort_entries_with_keys(&mut column.entries, column.preferences);
         }
         column.selected = focused.and_then(|location| {
             column
@@ -928,7 +924,7 @@ fn merge_entries(
     if incoming.is_empty() {
         return (existing, Vec::new());
     }
-    incoming.sort_unstable_by(|left, right| compare_entries(left, right, preferences));
+    sort_entries_with_keys(&mut incoming, preferences);
     if existing.is_empty() {
         let insertion = EntryInsertion {
             position: 0,
@@ -1019,6 +1015,161 @@ fn insert_monitored_entry(
         removed: 0,
         entries: vec![entry],
     });
+}
+
+#[derive(Eq, PartialEq)]
+struct ParallelSortKey {
+    dir_rank: bool,
+    ext_lower: Option<String>,
+    name_lower: String,
+    size_rank: u8,
+    size_val: u64,
+    mod_rank: u8,
+    mod_val: i64,
+}
+
+fn compare_sort_keys(
+    left: &ParallelSortKey,
+    right: &ParallelSortKey,
+    left_entry: &FileEntry,
+    right_entry: &FileEntry,
+    preferences: ViewPreferences,
+) -> Ordering {
+    if preferences.folders_first {
+        let dir = left.dir_rank.cmp(&right.dir_rank);
+        if dir != Ordering::Equal {
+            return dir;
+        }
+    }
+    if preferences.sort_key == SortKey::Track {
+        return compare_entries(left_entry, right_entry, preferences);
+    }
+    let primary = match preferences.sort_key {
+        SortKey::Name => {
+            let cmp = left.name_lower.cmp(&right.name_lower);
+            if cmp == Ordering::Equal {
+                super::music_order::natural_name(&left_entry.display_name, &right_entry.display_name)
+            } else {
+                // Use natural sort when either name contains digits so "file2" < "file10".
+                if left_entry.display_name.bytes().any(|b| b.is_ascii_digit())
+                    || right_entry.display_name.bytes().any(|b| b.is_ascii_digit())
+                {
+                    super::music_order::natural_name(
+                        &left_entry.display_name,
+                        &right_entry.display_name,
+                    )
+                } else {
+                    cmp
+                }
+            }
+        }
+        SortKey::Type => left_entry
+            .kind
+            .cmp(&right_entry.kind)
+            .then_with(|| left.ext_lower.cmp(&right.ext_lower))
+            .then_with(|| {
+                super::music_order::natural_name(&left_entry.display_name, &right_entry.display_name)
+            }),
+        SortKey::Size => left
+            .size_rank
+            .cmp(&right.size_rank)
+            .then_with(|| left.size_val.cmp(&right.size_val)),
+        SortKey::Modified => left
+            .mod_rank
+            .cmp(&right.mod_rank)
+            .then_with(|| left.mod_val.cmp(&right.mod_val)),
+        SortKey::Track => Ordering::Equal,
+    };
+    let primary = match preferences.sort_direction {
+        SortDirection::Ascending => primary,
+        SortDirection::Descending => primary.reverse(),
+    };
+    primary
+        .then_with(|| {
+            super::music_order::natural_name(&left_entry.display_name, &right_entry.display_name)
+        })
+        .then_with(|| left_entry.location.compare(&right_entry.location))
+}
+
+fn sort_entries_with_keys(entries: &mut [FileEntry], preferences: ViewPreferences) {
+    const PARALLEL_THRESHOLD: usize = 1024;
+    if entries.len() < PARALLEL_THRESHOLD {
+        entries.sort_unstable_by(|left, right| compare_entries(left, right, preferences));
+        return;
+    }
+    // Precompute sort keys in parallel across bounded chunks using std::thread::scope
+    // (FileEntry wraps Rc so we borrow only owned strings/metadata across threads).
+    let raw_inputs: Vec<(bool, &str, u8, u64, u8, i64)> = entries
+        .iter()
+        .map(|entry| {
+            let (sr, sv) = match entry.size {
+                MetadataValue::Known(v) => (0, v),
+                MetadataValue::Unknown => (1, 0),
+                MetadataValue::Unavailable => (2, 0),
+            };
+            let (mr, mv) = match entry.modified_unix_seconds {
+                MetadataValue::Known(v) => (0, v),
+                MetadataValue::Unknown => (1, 0),
+                MetadataValue::Unavailable => (2, 0),
+            };
+            (entry.is_directory(), entry.display_name.as_str(), sr, sv, mr, mv)
+        })
+        .collect();
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2);
+    let chunk_size = raw_inputs.len().div_ceil(threads);
+    let mut keys: Vec<ParallelSortKey> = Vec::with_capacity(raw_inputs.len());
+    let mut chunk_results: Vec<Vec<ParallelSortKey>> =
+        (0..raw_inputs.chunks(chunk_size).len()).map(|_| Vec::new()).collect();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (chunk, slot) in raw_inputs.chunks(chunk_size).zip(chunk_results.iter_mut()) {
+            handles.push(scope.spawn(move || {
+                slot.reserve(chunk.len());
+                for &(is_dir, name, size_rank, size_val, mod_rank, mod_val) in chunk {
+                    let dir_rank = if preferences.folders_first { !is_dir } else { false };
+                    let ext_lower = if preferences.sort_key == SortKey::Type {
+                        std::path::Path::new(name)
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .map(str::to_ascii_lowercase)
+                    } else {
+                        None
+                    };
+                    let name_lower = if matches!(preferences.sort_key, SortKey::Name | SortKey::Type) {
+                        name.to_ascii_lowercase()
+                    } else {
+                        String::new()
+                    };
+                    slot.push(ParallelSortKey {
+                        dir_rank,
+                        ext_lower,
+                        name_lower,
+                        size_rank,
+                        size_val,
+                        mod_rank,
+                        mod_val,
+                    });
+                }
+            }));
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
+    });
+    for part in chunk_results {
+        keys.extend(part);
+    }
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_unstable_by(|&a, &b| {
+        compare_sort_keys(&keys[a], &keys[b], &entries[a], &entries[b], preferences)
+    });
+    let mut sorted = Vec::with_capacity(entries.len());
+    for idx in order {
+        sorted.push(entries[idx].clone());
+    }
+    entries.clone_from_slice(&sorted);
 }
 
 pub(super) fn compare_entries(

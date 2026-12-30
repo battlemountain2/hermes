@@ -242,7 +242,7 @@ fn desktop_clipboard_feedback_is_compact_explicit_and_clears_on_replacement() {
         kind: EntryKind::File,
         size: crate::model::MetadataValue::Unknown,
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-        music_tags: None,
+        music_tags: None, trash_info: None,
     }));
     view.state.copy_entries(std::slice::from_ref(&entry));
     assert_eq!(
@@ -319,7 +319,7 @@ fn desktop_context_menu_copies_single_and_multiple_files_to_clipboard() {
                         kind: EntryKind::File,
                         size: crate::model::MetadataValue::Unknown,
                         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                        music_tags: None,
+                        music_tags: None, trash_info: None,
                     }))
                 })
                 .collect();
@@ -630,7 +630,7 @@ fn desktop_navigation_releases_discarded_presentations() {
             assert!(
                 previous
                     .iter()
-                    .any(|(label, _)| label == "columns GtkStringList")
+                    .any(|(label, _)| label == "columns GListStore")
             );
             assert_eq!(
                 previous
@@ -779,7 +779,7 @@ fn desktop_transfer_outcomes_preserve_cut_clipboard() {
             kind: EntryKind::File,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None,
+            music_tags: None, trash_info: None,
         }))
     };
     let first = entry("first");
@@ -1077,7 +1077,7 @@ fn desktop_search_snapshots_preserve_selection_in_every_view() {
             kind: EntryKind::File,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None,
+            music_tags: None, trash_info: None,
         }))
     };
     for mode in [
@@ -1194,7 +1194,7 @@ fn desktop_song_activation_uses_the_registered_music_handler() {
                 kind: EntryKind::File,
                 size: crate::model::MetadataValue::Unknown,
                 modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                music_tags: None,
+                music_tags: None, trash_info: None,
             }));
             emit(crate::services::DirectoryEvent::Batch {
                 request_id: request.id,
@@ -1249,7 +1249,7 @@ fn inline_rename_selects_the_stem_but_keeps_the_extension() {
 #[test]
 fn delete_confirmation_labels_distinguish_files_and_folders() {
     let file = crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None,
+        music_tags: None, trash_info: None,
         location: Location::local("/fixture/file.txt"),
         native_name: "file.txt".into(),
         display_name: "file.txt".into(),
@@ -1258,7 +1258,7 @@ fn delete_confirmation_labels_distinguish_files_and_folders() {
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
     }));
     let folder = crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None,
+        music_tags: None, trash_info: None,
         location: Location::local("/fixture/folder"),
         native_name: "folder".into(),
         display_name: "folder".into(),
@@ -1291,7 +1291,7 @@ fn only_the_trash_root_uses_the_aggregate_properties_size() {
 fn quick_preview_is_offered_only_for_supported_files() {
     let entry = |name: &str, kind| {
         crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-            music_tags: None,
+            music_tags: None, trash_info: None,
             location: Location::local(format!("/fixture/{name}")),
             native_name: name.into(),
             display_name: name.into(),
@@ -1370,7 +1370,7 @@ fn local_file_drops_prefer_move_while_external_drops_prefer_copy() {
 fn multi_selection_summary_lists_at_most_three_names() {
     let entry = |name: &str| {
         crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-            music_tags: None,
+            music_tags: None, trash_info: None,
             location: Location::local(format!("/fixture/{name}")),
             native_name: name.into(),
             display_name: name.into(),
@@ -1562,7 +1562,7 @@ fn music_context_actions_require_an_audio_only_selection() {
             kind,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None,
+            music_tags: None, trash_info: None,
         }))
     };
     let track = entry("track.flac", EntryKind::File);
@@ -1643,7 +1643,7 @@ fn desktop_hover_peek_lifecycle() {
                         kind: EntryKind::Directory,
                         size: crate::model::MetadataValue::Unknown,
                         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                        music_tags: None,
+                        music_tags: None, trash_info: None,
                     }))
                 })
                 .collect();
@@ -1760,14 +1760,14 @@ fn desktop_hover_peek_lifecycle() {
         })
         .expect("Generated first row is bound");
     view.state.schedule_peek(0, first.clone(), row.upcast());
-    let replacement = entry_model_value(
+    let replacement = entry_row::EntryRowObject::from_entry(
         &view
             .state
             .browser
             .entry_at(0, 1)
             .expect("expected test value from view.state.browser.entry_at(0, 1)"),
     );
-    column.model.splice(0, 1, &[&replacement]);
+    column.model.splice(0, 1, &[replacement]);
     drain();
     assert_eq!(
         requests.borrow().len(),
@@ -2053,4 +2053,14 @@ fn test_show_context_menu_registered_trigger() {
         })));
     assert!(view.show_context_menu());
     assert!(triggered.get());
+}
+
+#[test]
+fn friendly_file_type_labels_cover_common_extensions() {
+    assert_eq!(friendly_file_type_for_name("cover-sage.png"), "PNG image");
+    assert_eq!(friendly_file_type_for_name("main.rs"), "Rust source");
+    assert_eq!(friendly_file_type_for_name("metrics.csv"), "CSV table");
+    assert_eq!(friendly_file_type_for_name("palette.json"), "JSON data");
+    assert_eq!(friendly_file_type_for_name("README.md"), "Markdown");
+    assert_eq!(friendly_file_type_for_name("Makefile"), "File");
 }

@@ -5900,8 +5900,31 @@ button.music-cover-button:focus-visible {
   font-weight: 600;
 }
 .grid-section-heading button { color: @theme_dim_text; font-weight: 500; }
-.grid-section-tile { color: @theme_text; padding: 4px; border-radius: 8px; }
+.grid-sections flowboxchild,
+.grid-sections flowboxchild:focus-visible {
+  outline: none;
+  background: transparent;
+}
+.grid-section-tile {
+  color: @theme_text;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  box-shadow: none;
+  outline: none;
+}
 .grid-header-actions .grid-browse-all { color: @theme_dim_text; padding: 0 8px; }
-.grid-section-tile:hover, .grid-section-tile:focus-visible, .grid-section-tile:checked {
+.grid-section-tile:hover {
   background: alpha(@theme_accent, 0.14);
+}
+.grid-section-tile:checked {
+  background: alpha(@theme_accent, 0.14);
+  border-color: alpha(@theme_accent, 0.72);
+  outline: none;
+}
+.grid-section-tile:focus-visible,
+.grid-section-tile:checked:focus-visible {
+  border-color: transparent;
+  outline: 2px solid @theme_accent;
+  outline-offset: -2px;
 }

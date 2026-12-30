@@ -4,7 +4,7 @@ use std::{ffi::OsString, rc::Rc};
 
 fn fixture_entry(name: &str) -> FileEntry {
     FileEntry(Rc::new(FileEntryInner {
-        music_tags: None,
+        music_tags: None, trash_info: None,
         location: Location::local(format!("/fixture/{name}")),
         native_name: OsString::from(name),
         display_name: name.to_string(),
@@ -29,7 +29,7 @@ fn test_kind_mappings() {
     assert_eq!(kind(&fixture_entry("archive.zip")), "Archive");
 
     let dir_entry = FileEntry(Rc::new(FileEntryInner {
-        music_tags: None,
+        music_tags: None, trash_info: None,
         location: Location::local("/fixture/my_folder"),
         native_name: OsString::from("my_folder"),
         display_name: "my_folder".to_string(),

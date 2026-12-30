@@ -56,7 +56,7 @@ fn generated_entry(
         kind,
         size,
         modified_unix_seconds,
-        music_tags: None,
+        music_tags: None, trash_info: None,
     }))
 }
 

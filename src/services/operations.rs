@@ -204,6 +204,10 @@ pub enum OperationEvent {
         request_id: OperationRequestId,
         locations: Vec<Location>,
     },
+    Trashed {
+        request_id: OperationRequestId,
+        entries: Vec<FileEntry>,
+    },
     CompletedWithErrors {
         request_id: OperationRequestId,
         deleted_locations: Vec<Location>,

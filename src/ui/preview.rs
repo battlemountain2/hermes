@@ -623,7 +623,12 @@ impl PreviewState {
                 family = classify_by_name(&preview.entry.native_name);
             }
         }
-        self.content_type.set_text(family.display_label());
+        let type_label = super::browser::entry_type_label(&preview.entry);
+        self.content_type.set_text(if type_label != "File" {
+            type_label
+        } else {
+            family.display_label()
+        });
         self.clear_content();
         let path = preview.entry.location.native_path().map(Path::to_owned);
         let ratable = path

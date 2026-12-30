@@ -31,7 +31,7 @@ fn entry(name: &str) -> FileEntry {
         kind: EntryKind::File,
         size: MetadataValue::Known(4),
         modified_unix_seconds: MetadataValue::Unknown,
-        music_tags: None,
+        music_tags: None, trash_info: None,
     }))
 }
 
@@ -117,7 +117,7 @@ fn external_hidden_properties_request_opens_the_file_properties_not_parent_prope
                         "expected test value from find(window.upcast_ref(), \"properties-kind\")"
                     )
                     .text(),
-                "File"
+                "Plain text"
             );
             break;
         }

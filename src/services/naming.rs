@@ -9,30 +9,39 @@ mod tests;
 /// For directories or extensionless files: `folder` → `folder (copy)` → `folder (copy 2)`.
 /// The `exists` closure checks whether a candidate name already exists in the target directory.
 pub fn collision_safe_name(basename: &str, exists: &dyn Fn(&str) -> bool) -> String {
+    collision_safe_name_with_label(basename, "copy", exists)
+}
+
+/// Generates a collision-safe variant of a filename using the provided suffix label
+/// (for example `"copy"` or `"restored"`).
+pub fn collision_safe_name_with_label(
+    basename: &str,
+    label: &str,
+    exists: &dyn Fn(&str) -> bool,
+) -> String {
     let (stem, ext) = split_stem_extension(basename);
     let first = if ext.is_empty() {
-        format!("{stem} (copy)")
+        format!("{stem} ({label})")
     } else {
-        format!("{stem} (copy).{ext}")
+        format!("{stem} ({label}).{ext}")
     };
     if !exists(&first) {
         return first;
     }
     for n in 2..=10_000 {
         let candidate = if ext.is_empty() {
-            format!("{stem} (copy {n})")
+            format!("{stem} ({label} {n})")
         } else {
-            format!("{stem} (copy {n}).{ext}")
+            format!("{stem} ({label} {n}).{ext}")
         };
         if !exists(&candidate) {
             return candidate;
         }
     }
-    // Fallback: return the last candidate tried
     if ext.is_empty() {
-        format!("{stem} (copy 10000)")
+        format!("{stem} ({label} 10000)")
     } else {
-        format!("{stem} (copy 10000).{ext}")
+        format!("{stem} ({label} 10000).{ext}")
     }
 }
 

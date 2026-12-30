@@ -23,6 +23,8 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+use crate::model::FileEntry;
+
 use crate::{
     model::Location,
     services::{
@@ -386,6 +388,7 @@ impl OperationProvider for LocalOperationProvider {
         let task = glib::MainContext::default().spawn_local(async move {
             let mut errors = Vec::new();
             let mut deleted_locations = Vec::new();
+            let mut trashed_originals = Vec::new();
             let total = request.entries.len();
             for (index, entry) in request.entries.iter().enumerate() {
                 let file = gio_file(&entry.location);
@@ -407,6 +410,9 @@ impl OperationProvider for LocalOperationProvider {
                     None
                 } else {
                     deleted_locations.push(entry.location.clone());
+                    if !request.permanent && entry.location.native_path().is_some() {
+                        trashed_originals.push(entry.clone());
+                    }
                     Some(entry.location.clone())
                 };
                 emit(OperationEvent::DeleteProgress {
@@ -415,6 +421,15 @@ impl OperationProvider for LocalOperationProvider {
                     total,
                     deleted_location,
                 });
+            }
+            if !trashed_originals.is_empty() {
+                let trashed_entries = resolve_trashed_entries(trashed_originals).await;
+                if !trashed_entries.is_empty() {
+                    emit(OperationEvent::Trashed {
+                        request_id: request.id,
+                        entries: trashed_entries,
+                    });
+                }
             }
             if errors.is_empty() {
                 emit(OperationEvent::Deleted {
@@ -449,8 +464,10 @@ impl OperationProvider for LocalOperationProvider {
                 {
                     Ok(info) => match info.attribute_byte_string("trash::orig-path") {
                         Some(original_path) => {
-                            let target =
-                                gio::File::for_path(std::path::Path::new(original_path.as_str()));
+                            let target_path = resolve_restore_target_path(std::path::Path::new(
+                                original_path.as_str(),
+                            ));
+                            let target = gio::File::for_path(&target_path);
                             let (restore, _progress) = source.move_future(
                                 &target,
                                 gio::FileCopyFlags::ALL_METADATA
@@ -696,4 +713,98 @@ fn run_archive_command(command: &mut Command, cancelled: &AtomicBool) -> Result<
             Err(error) => return Err(format!("Unable to monitor bsdtar: {error}")),
         }
     }
+}
+
+fn resolve_restore_target_path(original_path: &Path) -> PathBuf {
+    if !original_path.exists() && std::fs::symlink_metadata(original_path).is_err() {
+        return original_path.to_path_buf();
+    }
+    let Some(parent) = original_path.parent() else {
+        return original_path.to_path_buf();
+    };
+    let basename = original_path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("item"));
+    let safe = crate::services::naming::collision_safe_name_with_label(
+        &basename,
+        "restored",
+        &|candidate| {
+            let path = parent.join(candidate);
+            path.exists() || std::fs::symlink_metadata(&path).is_ok()
+        },
+    );
+    parent.join(safe)
+}
+
+async fn resolve_trashed_entries(originals: Vec<FileEntry>) -> Vec<FileEntry> {
+    use std::collections::HashMap;
+    let mut wanted: HashMap<PathBuf, FileEntry> = originals
+        .into_iter()
+        .filter_map(|entry| {
+            let path = entry.location.native_path()?.to_path_buf();
+            Some((path, entry))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let trash = gio::File::for_uri("trash:///");
+    let Ok(enumerator) = trash
+        .enumerate_children_future(
+            "standard::name,standard::display-name,standard::type,trash::orig-path,trash::deletion-date",
+            gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT,
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let mut best: HashMap<PathBuf, (String, FileEntry)> = HashMap::new();
+    loop {
+        let Ok(files) = enumerator
+            .next_files_future(256, glib::Priority::DEFAULT)
+            .await
+        else {
+            break;
+        };
+        if files.is_empty() {
+            break;
+        }
+        for info in files {
+            let Some(orig_raw) = info.attribute_byte_string("trash::orig-path") else {
+                continue;
+            };
+            let orig_path = PathBuf::from(orig_raw.as_str());
+            let Some(template) = wanted.get(&orig_path) else {
+                continue;
+            };
+            let deletion_date = info
+                .attribute_string("trash::deletion-date")
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let replace = best
+                .get(&orig_path)
+                .is_none_or(|(prev_date, _)| deletion_date >= *prev_date);
+            if replace {
+                let child = trash.child(info.name());
+                let entry = FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
+                    music_tags: template.music_tags.clone(),
+                    location: Location::uri(child.uri()),
+                    native_name: info.name().into_os_string(),
+                    display_name: info.display_name().to_string(),
+                    kind: template.kind,
+                    size: template.size.clone(),
+                    modified_unix_seconds: template.modified_unix_seconds.clone(),
+                    trash_info: Some(Box::new(crate::model::TrashInfo {
+                        original_path: orig_raw.to_string(),
+                        deletion_date: (!deletion_date.is_empty()).then_some(deletion_date.clone()),
+                    })),
+                }));
+                best.insert(orig_path, (deletion_date, entry));
+            }
+        }
+    }
+    wanted.retain(|path, _| best.contains_key(path));
+    best.into_values().map(|(_, entry)| entry).collect()
 }

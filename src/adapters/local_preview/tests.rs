@@ -26,7 +26,7 @@ fn desktop_office_adapter_returns_pages_or_a_readable_dependency_fallback() {
     for name in ["layout.docx", "layout.odt", "layout.pptx"] {
         let path = root.join(name);
         let entry = crate::model::FileEntry(Rc::new(crate::model::FileEntryInner {
-            music_tags: None,
+            music_tags: None, trash_info: None,
             location: crate::model::Location::local(&path),
             native_name: name.into(),
             display_name: name.into(),
@@ -122,7 +122,7 @@ fn desktop_workbook_adapter_switches_between_layout_and_data_without_changing_th
         kind: crate::model::EntryKind::File,
         size: crate::model::MetadataValue::Known(original.len() as u64),
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-        music_tags: None,
+        music_tags: None, trash_info: None,
     }));
     for layout in [false, true, false] {
         let captured = Rc::new(RefCell::new(None));
@@ -192,7 +192,7 @@ fn policy() -> super::PreviewPolicy {
 
 fn entry(name: &str, size: crate::model::MetadataValue<u64>) -> crate::model::FileEntry {
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None,
+        music_tags: None, trash_info: None,
         location: crate::model::Location::local(std::path::Path::new("/generated").join(name)),
         native_name: name.into(),
         display_name: name.into(),
@@ -382,7 +382,7 @@ fn desktop_large_sources_reach_metadata_and_streaming_routes() {
                     .len(),
             ),
             modified_unix_seconds: MetadataValue::Unknown,
-            music_tags: None,
+            music_tags: None, trash_info: None,
         }));
         let handle = super::LocalPreviewProvider.load(
             PreviewRequest {

@@ -16,38 +16,16 @@ pub enum UndoEntry {
         old_name: String,
         new_name: String,
     },
-    #[expect(
-        dead_code,
-        reason = "Move, Create, and Duplicate undo entries are queued for Wave 2 wiring"
-    )]
     Move {
         sources: Vec<Location>,
         destination: Location,
     },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Trash undo is queued once trash:/// URI tracking lands in Wave 2"
-        )
-    )]
     Trash {
         entries: Vec<FileEntry>,
     },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Move, Create, and Duplicate undo entries are queued for Wave 2 wiring"
-        )
-    )]
     Create {
         location: Location,
     },
-    #[expect(
-        dead_code,
-        reason = "Move, Create, and Duplicate undo entries are queued for Wave 2 wiring"
-    )]
     Duplicate {
         created: Vec<Location>,
     },

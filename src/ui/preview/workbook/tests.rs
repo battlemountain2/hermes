@@ -30,7 +30,7 @@ fn fixture(name: &str) -> FileEntry {
         location: crate::model::Location::local(format!("/generated/{name}")),
         native_name: name.into(),
         display_name: name.into(),
-        music_tags: None,
+        music_tags: None, trash_info: None,
         kind: crate::model::EntryKind::File,
         size: MetadataValue::Known(1024),
         modified_unix_seconds: MetadataValue::Unknown,

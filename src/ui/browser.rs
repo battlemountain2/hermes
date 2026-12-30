@@ -62,7 +62,7 @@ struct ColumnView {
     shell: gtk::Box,
     animation_generation: Rc<Cell<u64>>,
     presentation: LoadPresentation,
-    model: gtk::StringList,
+    model: gio::ListStore,
     filtered_model: gtk::FilterListModel,
     filter_entry: gtk::Entry,
     filter_button: gtk::ToggleButton,
@@ -112,7 +112,7 @@ struct PeekView {
     location: Location,
     anchor: glib::WeakRef<gtk::Widget>,
     presentation: LoadPresentation,
-    model: gtk::StringList,
+    model: gio::ListStore,
     entry_count: Rc<Cell<usize>>,
     spinner: gtk::Spinner,
 }
@@ -1336,7 +1336,7 @@ impl ViewState {
 
         for (destination, (sources, target_names)) in grouped {
             self.browser
-                .transfer(destination, sources, target_names, false, false);
+                .duplicate_transfer(destination, sources, target_names);
         }
     }
 
@@ -2590,7 +2590,11 @@ impl ViewState {
         title.add_css_class("properties-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         title.set_xalign(0.0);
-        let kind = gtk::Label::new(Some(if is_directory { "Folder" } else { "File" }));
+        let kind_text = entry
+            .as_ref()
+            .map(entry_type_label)
+            .unwrap_or(if is_directory { "Folder" } else { "File" });
+        let kind = gtk::Label::new(Some(kind_text));
         kind.add_css_class("properties-kind");
         kind.set_xalign(0.0);
         heading.append(&title);
@@ -3329,10 +3333,9 @@ impl ViewState {
                         column.presentation.show_content();
                     }
                     for insertion in insertions {
-                        let labels: Vec<_> =
-                            insertion.entries.iter().map(entry_model_value).collect();
-                        let labels: Vec<_> = labels.iter().map(String::as_str).collect();
-                        column.model.splice(insertion.position as u32, 0, &labels);
+                        let items: Vec<_> =
+                            insertion.entries.iter().map(entry_row::EntryRowObject::from_entry).collect();
+                        column.model.splice(insertion.position as u32, 0, &items);
                     }
                     let count = column.entry_count.get() + entry_count;
                     column.entry_count.set(count);
@@ -3348,10 +3351,9 @@ impl ViewState {
                     if !entries.is_empty() {
                         column.presentation.show_content();
                     }
-                    let labels: Vec<_> = entries.iter().map(entry_model_value).collect();
-                    let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+                    let items: Vec<_> = entries.iter().map(entry_row::EntryRowObject::from_entry).collect();
                     let syncing = column.syncing_selection.replace(true);
-                    column.model.splice(0, column.model.n_items(), &labels);
+                    column.model.splice(0, column.model.n_items(), &items);
                     column.syncing_selection.set(syncing);
                     column.entry_count.set(entries.len());
                     set_filter_placeholder(&column, entries.len());
@@ -3381,11 +3383,14 @@ impl ViewState {
                 if let Some(column) = self.columns.borrow().get(depth) {
                     let mut count = column.entry_count.get();
                     for splice in splices {
-                        let labels: Vec<_> = splice.entries.iter().map(entry_model_value).collect();
-                        let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+                        let items: Vec<_> = splice
+                            .entries
+                            .iter()
+                            .map(entry_row::EntryRowObject::from_entry)
+                            .collect();
                         column
                             .model
-                            .splice(splice.position as u32, splice.removed as u32, &labels);
+                            .splice(splice.position as u32, splice.removed as u32, &items);
                         count = count
                             .saturating_sub(splice.removed)
                             .saturating_add(splice.entries.len());
@@ -3409,7 +3414,7 @@ impl ViewState {
                 if let Some(column) = self.columns.borrow().get(depth) {
                     column.notice.set_visible(false);
                     column.presentation.show_loading();
-                    column.model.splice(0, column.model.n_items(), &[]);
+                    column.model.remove_all();
                     column.entry_count.set(0);
                     set_filter_placeholder(column, 0);
                 }
@@ -3447,14 +3452,13 @@ impl ViewState {
             BrowserEvent::PeekEntriesReplaced { entries } => {
                 let peek = self.peek.borrow().clone();
                 if let Some(peek) = peek {
-                    let labels: Vec<_> = entries
+                    let items: Vec<_> = entries
                         .iter()
                         .take(self.peek_behavior.item_limit.max(1))
-                        .map(entry_model_value)
+                        .map(entry_row::EntryRowObject::from_entry)
                         .collect();
-                    let labels: Vec<_> = labels.iter().map(String::as_str).collect();
-                    peek.entry_count.set(labels.len());
-                    peek.model.splice(0, peek.model.n_items(), &labels);
+                    peek.entry_count.set(items.len());
+                    peek.model.splice(0, peek.model.n_items(), &items);
                     if !entries.is_empty() {
                         peek.presentation.show_content();
                     }
@@ -3634,13 +3638,12 @@ impl ViewState {
             let Some(snapshot) = self.browser.column_snapshot(depth) else {
                 continue;
             };
-            let labels = snapshot
+            let items: Vec<_> = snapshot
                 .entries
                 .iter()
-                .map(entry_model_value)
-                .collect::<Vec<_>>();
-            let labels = labels.iter().map(String::as_str).collect::<Vec<_>>();
-            column.model.splice(0, column.model.n_items(), &labels);
+                .map(entry_row::EntryRowObject::from_entry)
+                .collect();
+            column.model.splice(0, column.model.n_items(), &items);
             column.entry_count.set(snapshot.entries.len());
             set_filter_placeholder(column, snapshot.entries.len());
             let positions = positions::translate_all(
@@ -3762,18 +3765,15 @@ impl ViewState {
         column.append(&filter_revealer);
 
         let entry_count = Rc::new(Cell::new(0));
-        let model = gtk::StringList::new(&[]);
+        let model = gio::ListStore::new::<entry_row::EntryRowObject>();
         let filter_query = Rc::new(RefCell::new(String::new()));
         let query = filter_query.clone();
         let filter = gtk::CustomFilter::new(move |item| {
-            let Some(item) = item.downcast_ref::<gtk::StringObject>() else {
+            let Some(item) = item.downcast_ref::<entry_row::EntryRowObject>() else {
                 return false;
             };
             let query = query.borrow();
-            query.is_empty()
-                || model_display_name(&item.string())
-                    .to_lowercase()
-                    .contains(query.as_str())
+            item.matches_query(query.as_str())
         });
         let filtered_model = gtk::FilterListModel::new(Some(model.clone()), Some(filter.clone()));
         let selection = gtk::MultiSelection::new(Some(filtered_model.clone()));
@@ -4176,7 +4176,7 @@ impl ViewState {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
-            let Some(value) = item.item().and_downcast::<gtk::StringObject>() else {
+            let Some(value) = item.item().and_downcast::<entry_row::EntryRowObject>() else {
                 return;
             };
             let Some(row) = item.child().and_downcast::<gtk::Box>() else {
@@ -4200,7 +4200,7 @@ impl ViewState {
             let Some(chevron) = size.next_sibling().and_downcast::<gtk::Image>() else {
                 return;
             };
-            label.set_label(model_display_name(&value.string()));
+            label.set_label(&value.display_name());
             rename.set_visible(false);
             label.set_visible(true);
             spacer.set_visible(true);
@@ -4796,7 +4796,7 @@ impl ViewState {
         content.append(&header);
 
         let entry_count = Rc::new(Cell::new(0));
-        let model = gtk::StringList::new(&[]);
+        let model = gio::ListStore::new::<entry_row::EntryRowObject>();
         let selection = gtk::NoSelection::new(Some(model.clone()));
         let factory = basic_label_factory();
         let list = gtk::ListView::new(Some(selection), Some(factory));
@@ -4965,7 +4965,7 @@ fn basic_label_factory() -> gtk::SignalListItemFactory {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
-        let Some(value) = item.item().and_downcast::<gtk::StringObject>() else {
+        let Some(value) = item.item().and_downcast::<entry_row::EntryRowObject>() else {
             return;
         };
         let Some(row) = item.child().and_downcast::<gtk::Box>() else {
@@ -4980,16 +4980,15 @@ fn basic_label_factory() -> gtk::SignalListItemFactory {
         let Some(chevron) = label.next_sibling().and_downcast::<gtk::Image>() else {
             return;
         };
-        let value = value.string();
-        let name = model_display_name(&value);
-        let directory = model_is_directory(&value);
-        label.set_label(name);
+        let name = value.display_name();
+        let directory = value.is_directory();
+        label.set_label(&name);
         crate::assets::set_primary_icon(
             &icon,
             if directory {
                 crate::assets::icons::FOLDER
             } else {
-                icon_for_name(name)
+                icon_for_name(&name)
             },
         );
         icon.set_opacity(if directory { 1.0 } else { 0.72 });
@@ -5051,7 +5050,7 @@ fn set_filter_placeholder(column: &ColumnView, count: usize) {
 }
 
 fn source_position_for_filtered(
-    source: &gtk::StringList,
+    source: &gio::ListStore,
     filtered: &gtk::FilterListModel,
     filtered_position: u32,
 ) -> Option<usize> {
@@ -5411,12 +5410,16 @@ pub(super) fn install_folder_context_menu(
             select_all_for_keys.set_sensitive(selection_for_keys.n_items() > 0);
             invert_for_keys.set_sensitive(selection_for_keys.n_items() > 0);
             open_terminal_for_keys.set_sensitive(location_for_keys.native_path().is_some());
-            if popover_for_keys.parent().is_none()
-                && let Some(parent) = controller.widget()
-            {
-                popover_for_keys.set_parent(&parent);
+            if let Some(parent) = controller.widget() {
+                if popover_for_keys.parent().is_none() {
+                    popover_for_keys.set_parent(&parent);
+                }
+                let anchor = safe_menu_anchor(&parent);
+                popover_for_keys.set_position(gtk::PositionType::Bottom);
+                popover_for_keys.set_pointing_to(Some(&anchor));
+            } else {
+                popover_for_keys.set_pointing_to(None);
             }
-            popover_for_keys.set_pointing_to(None);
             popover_for_keys.popup();
             glib::Propagation::Stop
         } else {
@@ -6241,6 +6244,10 @@ pub(super) fn install_item_context_menu(
             };
             if let Some(rect) = pointing_rect {
                 popover.set_pointing_to(Some(&rect));
+            } else if let Some(parent) = popover.parent() {
+                let anchor = safe_menu_anchor(&parent);
+                popover.set_position(gtk::PositionType::Bottom);
+                popover.set_pointing_to(Some(&anchor));
             } else {
                 popover.set_pointing_to(None);
             }
@@ -6428,7 +6435,7 @@ fn trash_file_entry(file: gio::File, info: &gio::FileInfo) -> FileEntry {
         _ => EntryKind::Other,
     };
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None,
+        music_tags: None, trash_info: None,
         location: location_for_gio_file(&file),
         native_name: info.name().into_os_string(),
         display_name: info.display_name().to_string(),
@@ -7662,25 +7669,162 @@ pub(super) fn rename_stem_end(name: &str) -> i32 {
     name[..end].chars().count().min(i32::MAX as usize) as i32
 }
 
-fn entry_model_value(entry: &FileEntry) -> String {
-    let kind = if entry.is_broken_symbolic_link() {
-        'x'
-    } else if entry.is_directory() {
-        'd'
-    } else if entry.is_symbolic_link() {
-        's'
-    } else {
-        'f'
+mod entry_row {
+    use std::cell::{Cell, RefCell};
+
+    use gtk::glib::{self, subclass::prelude::*};
+
+    use crate::model::{EntryKind, FileEntry};
+
+    #[derive(Default)]
+    pub struct EntryRowObjectPrivate {
+        display_name: RefCell<String>,
+        lower_name: RefCell<String>,
+        kind: Cell<u8>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for EntryRowObjectPrivate {
+        const NAME: &'static str = "HermesEntryRowObject";
+        type Type = EntryRowObject;
+    }
+
+    impl ObjectImpl for EntryRowObjectPrivate {}
+
+    glib::wrapper! {
+        pub struct EntryRowObject(ObjectSubclass<EntryRowObjectPrivate>);
+    }
+
+    impl EntryRowObject {
+        pub fn from_entry(entry: &FileEntry) -> Self {
+            let obj: Self = glib::Object::new();
+            let imp = obj.imp();
+            let name = entry.display_name.clone();
+            imp.lower_name.replace(name.to_lowercase());
+            imp.display_name.replace(name);
+            imp.kind.set(match entry.kind {
+                EntryKind::Directory => 0,
+                EntryKind::DirectorySymbolicLink => 1,
+                EntryKind::File => 2,
+                EntryKind::FileSymbolicLink => 3,
+                EntryKind::SymbolicLink => 4,
+                EntryKind::Other => 5,
+            });
+            obj
+        }
+
+        pub fn display_name(&self) -> std::cell::Ref<'_, String> {
+            self.imp().display_name.borrow()
+        }
+
+        pub fn matches_query(&self, lower_query: &str) -> bool {
+            lower_query.is_empty() || self.imp().lower_name.borrow().contains(lower_query)
+        }
+
+        pub fn is_directory(&self) -> bool {
+            matches!(self.imp().kind.get(), 0 | 1)
+        }
+    }
+}
+
+fn safe_menu_anchor(parent: &gtk::Widget) -> gtk::gdk::Rectangle {
+    let width = parent.width().max(1);
+    let height = parent.height().max(1);
+    let x = (width / 4).clamp(16, (width - 16).max(16)).min(width - 1);
+    let y = (height / 8).clamp(24, 96).min((height - 24).max(1));
+    gtk::gdk::Rectangle::new(x, y, 1, 1)
+}
+
+pub(super) fn entry_type_label(entry: &FileEntry) -> &'static str {
+    use crate::model::EntryKind;
+    match entry.kind {
+        EntryKind::Directory => "Folder",
+        EntryKind::DirectorySymbolicLink => "Folder link",
+        EntryKind::FileSymbolicLink => "File link",
+        EntryKind::SymbolicLink => "Broken link",
+        EntryKind::Other => "Other",
+        EntryKind::File => friendly_file_type_for_name(&entry.display_name),
+    }
+}
+
+pub(super) fn friendly_file_type_for_name(name: &str) -> &'static str {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return "File";
     };
-    format!("{kind}\t{}", entry.display_name)
-}
-
-fn model_display_name(value: &str) -> &str {
-    value.split_once('\t').map_or(value, |(_, name)| name)
-}
-
-fn model_is_directory(value: &str) -> bool {
-    value.starts_with("d\t")
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => "PNG image",
+        "jpg" | "jpeg" => "JPEG image",
+        "webp" => "WebP image",
+        "gif" => "GIF image",
+        "svg" => "SVG image",
+        "bmp" => "BMP image",
+        "ico" => "Icon",
+        "heic" | "heif" => "HEIF image",
+        "avif" => "AVIF image",
+        "tif" | "tiff" => "TIFF image",
+        "jxl" => "JPEG XL image",
+        "rs" => "Rust source",
+        "py" => "Python script",
+        "js" | "mjs" | "cjs" => "JavaScript",
+        "ts" | "mts" | "cts" => "TypeScript",
+        "tsx" => "TypeScript JSX",
+        "jsx" => "JavaScript JSX",
+        "c" => "C source",
+        "h" => "C header",
+        "cpp" | "cc" | "cxx" => "C++ source",
+        "hpp" | "hh" => "C++ header",
+        "go" => "Go source",
+        "java" => "Java source",
+        "rb" => "Ruby script",
+        "sh" | "bash" | "zsh" | "fish" => "Shell script",
+        "lua" => "Lua script",
+        "sql" => "SQL script",
+        "css" | "scss" | "sass" => "Stylesheet",
+        "html" | "htm" => "HTML document",
+        "xml" => "XML document",
+        "toml" => "TOML config",
+        "yaml" | "yml" => "YAML config",
+        "ini" | "conf" | "cfg" => "Config file",
+        "json" | "jsonc" | "geojson" => "JSON data",
+        "csv" => "CSV table",
+        "tsv" => "TSV table",
+        "xlsx" | "xls" | "ods" => "Spreadsheet",
+        "parquet" => "Parquet data",
+        "md" | "markdown" => "Markdown",
+        "txt" | "log" => "Plain text",
+        "pdf" => "PDF document",
+        "doc" | "docx" | "odt" => "Document",
+        "ppt" | "pptx" | "odp" => "Presentation",
+        "rtf" => "Rich text",
+        "mp3" => "MP3 audio",
+        "flac" => "FLAC audio",
+        "wav" => "WAV audio",
+        "ogg" => "Ogg audio",
+        "opus" => "Opus audio",
+        "m4a" => "M4A audio",
+        "aac" => "AAC audio",
+        "aiff" => "AIFF audio",
+        "alac" => "ALAC audio",
+        "mp4" | "m4v" => "MP4 video",
+        "mkv" => "MKV video",
+        "webm" => "WebM video",
+        "mov" => "MOV video",
+        "avi" => "AVI video",
+        "zip" => "ZIP archive",
+        "tar" => "TAR archive",
+        "gz" | "tgz" => "Gzip archive",
+        "bz2" | "tbz2" => "Bzip2 archive",
+        "xz" | "txz" => "XZ archive",
+        "zst" => "Zstd archive",
+        "7z" => "7z archive",
+        "rar" => "RAR archive",
+        "obj" | "stl" | "glb" | "gltf" | "ply" | "fbx" => "3D model",
+        "ttf" | "otf" | "woff" | "woff2" => "Font",
+        "iso" => "Disk image",
+        "appimage" => "AppImage",
+        "deb" | "rpm" => "Package",
+        _ => "File",
+    }
 }
 
 pub(super) fn entry_icon(entry: &FileEntry) -> &'static str {

@@ -11,6 +11,7 @@ pub(crate) fn entry(name: &str, disc: Option<u32>, track: Option<u32>) -> FileEn
         kind: EntryKind::File,
         size: MetadataValue::Known(1),
         modified_unix_seconds: MetadataValue::Known(1),
+        trash_info: None,
         music_tags: Some(MusicTags {
             album: Some("Example".into()),
             disc,

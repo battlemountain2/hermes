@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-const ATTRIBUTES: &str = "standard::display-name,standard::name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,time::modified";
+const ATTRIBUTES: &str = "standard::display-name,standard::name,standard::type,standard::is-hidden,standard::is-symlink,standard::size,time::modified,trash::orig-path,trash::deletion-date";
 
 #[derive(Default)]
 pub struct LocalFileSource;
@@ -96,8 +96,20 @@ fn entry_from_info(location: Location, info: gio::FileInfo) -> FileEntry {
         (gio::FileType::SymbolicLink, _) => EntryKind::SymbolicLink,
         _ => EntryKind::Other,
     };
+    let trash_info = info
+        .attribute_byte_string("trash::orig-path")
+        .map(|orig| {
+            Box::new(crate::model::TrashInfo {
+                original_path: orig.to_string(),
+                deletion_date: info
+                    .attribute_string("trash::deletion-date")
+                    .map(|date| date.to_string())
+                    .filter(|date| !date.is_empty()),
+            })
+        });
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
         music_tags: None,
+        trash_info,
         location,
         native_name,
         display_name: info.display_name().to_string(),

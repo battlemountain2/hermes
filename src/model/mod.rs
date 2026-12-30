@@ -323,8 +323,15 @@ pub enum MetadataValue<T> {
 pub struct FileEntry(pub std::rc::Rc<FileEntryInner>);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrashInfo {
+    pub original_path: String,
+    pub deletion_date: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileEntryInner {
     pub music_tags: Option<MusicTags>,
+    pub trash_info: Option<Box<TrashInfo>>,
     pub location: Location,
     pub native_name: OsString,
     pub display_name: String,

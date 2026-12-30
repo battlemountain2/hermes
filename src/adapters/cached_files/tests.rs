@@ -100,7 +100,7 @@ fn entry(name: &str) -> FileEntry {
         kind: EntryKind::File,
         size: MetadataValue::Known(5),
         modified_unix_seconds: MetadataValue::Known(10),
-        music_tags: None,
+        music_tags: None, trash_info: None,
     }))
 }
 

@@ -280,7 +280,7 @@ fn desktop_audio_preview_playback_metadata_artwork_and_cancellation() {
         kind: crate::model::EntryKind::File,
         size: crate::model::MetadataValue::Unknown,
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-        music_tags: None,
+        music_tags: None, trash_info: None,
     }));
     let drawer = PreviewDrawer::new(Rc::new(crate::adapters::LocalPreviewProvider));
     let application = gtk::Application::builder()

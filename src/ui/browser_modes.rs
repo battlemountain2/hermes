@@ -2185,12 +2185,26 @@ fn explorer_headings(
     )));
     let arrows: Rc<RefCell<Vec<(SortKey, gtk::Image)>>> = Rc::new(RefCell::new(Vec::new()));
 
-    for (index, (text, key, width)) in [
-        ("Name", SortKey::Name, EXPLORER_COLUMN_WIDTHS[0]),
-        ("Size", SortKey::Size, EXPLORER_COLUMN_WIDTHS[1]),
-        ("Type", SortKey::Type, EXPLORER_COLUMN_WIDTHS[2]),
-        ("Modified", SortKey::Modified, EXPLORER_COLUMN_WIDTHS[3]),
-    ]
+    let in_trash = browser
+        .location_at(depth)
+        .is_some_and(|loc| loc.uri_value().is_some_and(|uri| uri.starts_with("trash:")));
+    let columns_spec = if in_trash {
+        [
+            ("Name", SortKey::Name, EXPLORER_COLUMN_WIDTHS[0]),
+            ("Size", SortKey::Size, EXPLORER_COLUMN_WIDTHS[1]),
+            ("Original location", SortKey::Type, EXPLORER_COLUMN_WIDTHS[2]),
+            ("Deleted", SortKey::Modified, EXPLORER_COLUMN_WIDTHS[3]),
+        ]
+    } else {
+        [
+            ("Name", SortKey::Name, EXPLORER_COLUMN_WIDTHS[0]),
+            ("Size", SortKey::Size, EXPLORER_COLUMN_WIDTHS[1]),
+            ("Type", SortKey::Type, EXPLORER_COLUMN_WIDTHS[2]),
+            ("Modified", SortKey::Modified, EXPLORER_COLUMN_WIDTHS[3]),
+        ]
+    };
+
+    for (index, (text, key, width)) in columns_spec
     .into_iter()
     .enumerate()
     {
@@ -2675,8 +2689,23 @@ fn build_explorer_pane(
             name.set_label(&entry.display_name);
             name.set_tooltip_text(None);
             super::browser::bind_entry_size(&size, Some(&entry), "");
-            kind.set_label(entry_type(&entry));
-            super::browser::bind_entry_modified(&modified, Some(&entry), "");
+            if let Some(trash) = entry.trash_info.as_deref() {
+                let compact = compact_trash_origin(&trash.original_path);
+                kind.set_label(&compact);
+                kind.set_tooltip_text(Some(&trash.original_path));
+                if let Some(date) = trash.deletion_date.as_deref() {
+                    super::formatting::clear(&modified, &format_trash_deletion_date(date));
+                    modified.set_tooltip_text(Some(date));
+                } else {
+                    super::browser::bind_entry_modified(&modified, Some(&entry), "");
+                    modified.set_tooltip_text(None);
+                }
+            } else {
+                kind.set_label(entry_type(&entry));
+                kind.set_tooltip_text(None);
+                super::browser::bind_entry_modified(&modified, Some(&entry), "");
+                modified.set_tooltip_text(None);
+            }
         } else {
             row.remove_css_class("cut-item");
             crate::assets::set_primary_icon(&icon, crate::assets::icons::FOLDER);
@@ -3713,16 +3742,37 @@ fn explorer_metadata_label() -> gtk::Label {
     label
 }
 
-fn entry_type(entry: &FileEntry) -> &'static str {
-    use crate::model::EntryKind;
-    match entry.kind {
-        EntryKind::Directory => "Folder",
-        EntryKind::DirectorySymbolicLink => "Folder link",
-        EntryKind::File => "File",
-        EntryKind::FileSymbolicLink => "File link",
-        EntryKind::SymbolicLink => "Broken link",
-        EntryKind::Other => "Other",
+fn compact_trash_origin(path: &str) -> String {
+    let parent = std::path::Path::new(path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_owned());
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+        && let Some(rest) = parent.strip_prefix(&home)
+    {
+        if rest.is_empty() {
+            "~".to_owned()
+        } else {
+            format!("~{rest}")
+        }
+    } else {
+        parent
     }
+}
+
+fn format_trash_deletion_date(raw: &str) -> String {
+    // GVfs trash::deletion-date is ISO-8601, e.g. "2026-12-30T09:15:22".
+    if let Some((date, time)) = raw.split_once('T') {
+        let short_time = time.get(..5).unwrap_or(time);
+        format!("{date} {short_time}")
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn entry_type(entry: &FileEntry) -> &'static str {
+    super::browser::entry_type_label(entry)
 }
 
 fn bitset_positions(bitset: &gtk::Bitset) -> Vec<usize> {

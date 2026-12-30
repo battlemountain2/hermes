@@ -69,9 +69,10 @@ fn pin_drops_negotiate_copy_without_moving_the_source() {
         preferred_pin_drop_action(DragAction::COPY, false),
         DragAction::COPY
     );
+    // Pinning is a link/bookmark, never a move: MOVE-only drags are refused.
     assert_eq!(
         preferred_pin_drop_action(DragAction::MOVE, true),
-        DragAction::MOVE
+        DragAction::empty()
     );
     assert_eq!(
         preferred_pin_drop_action(DragAction::MOVE, false),

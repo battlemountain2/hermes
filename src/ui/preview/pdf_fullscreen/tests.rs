@@ -116,7 +116,7 @@ fn desktop_pdf_fullscreen_reuses_reader_and_restores_on_exit_and_close() {
         kind: crate::model::EntryKind::File,
         size: crate::model::MetadataValue::Unknown,
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-        music_tags: None,
+        music_tags: None, trash_info: None,
     }));
     let host = gtk::Window::builder()
         .default_width(750)

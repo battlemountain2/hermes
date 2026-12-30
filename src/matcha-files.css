@@ -189,10 +189,47 @@ window:backdrop headerbar windowcontrols button {
 .mode-explorer listview row:hover,
 .directory-column listview row:hover { background: alpha(white, 0.05); }
 .mode-explorer listview row:selected,
-.mode-grid-columns gridview child:selected,
 .directory-column listview row:selected {
   background: alpha(@matcha_selection, 0.85);
   color: @matcha_text;
+}
+.mode-grid-columns gridview child:selected,
+.mode-grid-columns gridview child:focus-visible {
+  background: transparent;
+  outline: none;
+}
+.mode-grid-columns .file-grid > child:selected .grid-card {
+  background: alpha(@matcha_selection, 0.85);
+  color: @matcha_text;
+  outline: 1px solid alpha(@matcha_accent, 0.72);
+  outline-offset: -1px;
+}
+.mode-grid-columns .file-grid > child:focus-visible .grid-card,
+.mode-grid-columns .file-grid > child:selected:focus-visible .grid-card {
+  outline: 2px solid @matcha_accent;
+  outline-offset: -2px;
+}
+.grid-sections flowboxchild,
+.grid-sections flowboxchild:focus-visible {
+  outline: none;
+  background: transparent;
+}
+.grid-section-tile {
+  border: 1px solid transparent;
+  box-shadow: none;
+  outline: none;
+  border-radius: 8px;
+}
+.grid-section-tile:checked {
+  background: alpha(@matcha_selection, 0.85);
+  border-color: alpha(@matcha_accent, 0.72);
+  outline: none;
+}
+.grid-section-tile:focus-visible,
+.grid-section-tile:checked:focus-visible {
+  border-color: transparent;
+  outline: 2px solid @matcha_accent;
+  outline-offset: -2px;
 }
 button:focus-visible, entry:focus-visible, row:focus-visible,
 .sidebar-row:focus-visible {
@@ -556,6 +593,62 @@ headerbar button.search-action:hover { background: alpha(@matcha_text, 0.09); }
 window.batch-rename-dialog {
   background: @matcha_surface;
   color: @matcha_text;
+}
+window.batch-rename-dialog entry {
+  background: @matcha_bg;
+  color: @matcha_text;
+  border: 1px solid alpha(@matcha_border, 0.72);
+  border-radius: 7px;
+  padding: 5px 10px;
+  caret-color: @matcha_accent;
+}
+window.batch-rename-dialog entry:focus-within {
+  border-color: @matcha_accent;
+  outline: none;
+}
+window.batch-rename-dialog scrolledwindow {
+  background: @matcha_bg;
+  border: 1px solid alpha(@matcha_border, 0.55);
+  border-radius: 8px;
+}
+window.batch-rename-dialog list,
+window.batch-rename-dialog list > row {
+  background: transparent;
+  color: @matcha_text;
+}
+window.batch-rename-dialog list > row:hover {
+  background: alpha(white, 0.04);
+}
+window.batch-rename-dialog button {
+  background: alpha(white, 0.08);
+  color: @matcha_text;
+  border: 1px solid alpha(@matcha_border, 0.6);
+  border-radius: 7px;
+  padding: 5px 14px;
+  box-shadow: none;
+}
+window.batch-rename-dialog button:hover {
+  background: alpha(white, 0.14);
+}
+window.batch-rename-dialog button.suggested-action {
+  background: alpha(@matcha_accent, 0.24);
+  color: @matcha_text;
+  border-color: alpha(@matcha_accent, 0.72);
+}
+window.batch-rename-dialog button.suggested-action:disabled {
+  background: alpha(white, 0.04);
+  color: alpha(@matcha_dim_text, 0.55);
+  border-color: alpha(@matcha_border, 0.35);
+}
+window.batch-rename-dialog checkbutton > check {
+  background: @matcha_bg;
+  border: 1px solid alpha(@matcha_border, 0.75);
+  border-radius: 4px;
+}
+window.batch-rename-dialog checkbutton > check:checked {
+  background: @matcha_accent;
+  border-color: @matcha_accent;
+  color: @matcha_bg;
 }
 .batch-rename-changed {
   color: @matcha_accent;

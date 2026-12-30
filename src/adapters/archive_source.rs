@@ -216,7 +216,7 @@ impl FileSource for ArchiveFileSource {
                             format!("archive://{}/{}", archive_display, node.relative_path)
                         };
                         FileEntry(Rc::new(FileEntryInner {
-                            music_tags: None,
+                            music_tags: None, trash_info: None,
                             location: Location::uri(loc_str),
                             native_name: OsString::from(&node.name),
                             display_name: node.name,

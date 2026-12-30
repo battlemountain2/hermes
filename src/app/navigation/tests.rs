@@ -315,7 +315,7 @@ fn search_snapshots_do_not_accumulate_superseded_top_results() {
 
 fn named_entry(path: &str, name: &str) -> FileEntry {
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None,
+        music_tags: None, trash_info: None,
         location: location(path),
         native_name: OsString::from(name),
         display_name: name.into(),
@@ -916,7 +916,7 @@ fn changing_sort_preferences_only_reorders_the_target_column() {
 
 fn named_file_entry(path: &str, name: &str) -> FileEntry {
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None,
+        music_tags: None, trash_info: None,
         location: location(path),
         native_name: OsString::from(name),
         display_name: name.into(),
@@ -982,4 +982,37 @@ fn sort_by_type_groups_extensions_case_insensitively_with_natural_name_tie_break
             "notes10.txt"
         ]
     );
+}
+
+#[test]
+fn parallel_sort_matches_direct_comparator_on_large_directory() {
+    let mut direct: Vec<FileEntry> = (0..1500)
+        .rev()
+        .map(|i| {
+            let ext = match i % 5 {
+                0 => "png",
+                1 => "rs",
+                2 => "csv",
+                3 => "json",
+                _ => "md",
+            };
+            named_file_entry(&format!("/dir/file{i}.{ext}"), &format!("file{i}.{ext}"))
+        })
+        .collect();
+    let mut parallel = direct.clone();
+    for key in [SortKey::Name, SortKey::Type, SortKey::Size, SortKey::Modified] {
+        for dir in [SortDirection::Ascending, SortDirection::Descending] {
+            let prefs = ViewPreferences {
+                sort_key: key,
+                sort_direction: dir,
+                ..ViewPreferences::default()
+            };
+            direct.sort_unstable_by(|a, b| compare_entries(a, b, prefs));
+            sort_entries_with_keys(&mut parallel, prefs);
+            let direct_names: Vec<&str> = direct.iter().map(|e| e.display_name.as_str()).collect();
+            let parallel_names: Vec<&str> =
+                parallel.iter().map(|e| e.display_name.as_str()).collect();
+            assert_eq!(direct_names, parallel_names, "mismatch for {key:?} {dir:?}");
+        }
+    }
 }
