@@ -91,7 +91,7 @@ pub(super) fn view_options_content(popover: &gtk::Popover) -> gtk::Box {
     for (mode, label, icon) in [
         (BrowserMode::Columns, "List", crate::assets::icons::LIST),
         (BrowserMode::Grid, "Grid", crate::assets::icons::GRID),
-        (BrowserMode::Explorer, "Explorer", crate::assets::icons::ROWS),
+        (BrowserMode::Explorer, "Details", crate::assets::icons::ROWS),
     ] {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.append(&crate::assets::primary_icon(icon, 16));

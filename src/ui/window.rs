@@ -1087,7 +1087,7 @@ fn build_appearance_menu(
     );
     let (explorer, explorer_check, _) = appearance_option(
         crate::assets::icons::ROWS,
-        "Explorer",
+        "Details",
         current_mode == BrowserMode::Explorer,
         true,
     );
@@ -1445,7 +1445,7 @@ impl SidebarState {
         zone.set_tooltip_text(Some("Drop folders here to add or arrange pins"));
         let drop = gtk::DropTarget::new(
             gtk::gdk::FileList::static_type(),
-            gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE,
+            gtk::gdk::DragAction::COPY,
         );
         drop.connect_enter(|target, _, _| pin_drop_action(target));
         drop.connect_motion(|target, _, _| pin_drop_action(target));
@@ -2106,11 +2106,14 @@ fn pin_drop_action(target: &gtk::DropTarget) -> gtk::gdk::DragAction {
         })
 }
 
-fn preferred_pin_drop_action(actions: gtk::gdk::DragAction, local: bool) -> gtk::gdk::DragAction {
+fn preferred_pin_drop_action(actions: gtk::gdk::DragAction, _local: bool) -> gtk::gdk::DragAction {
+    // Pinning writes a bookmark (a link); it must never move the file.
+    // Negotiating MOVE would let the drag source delete the original
+    // after a successful drop, so pin drops accept COPY only. LINK is
+    // not offered by GTK file drags, and COPY here copies nothing: the
+    // drop handler only records the location.
     if actions.contains(gtk::gdk::DragAction::COPY) {
         gtk::gdk::DragAction::COPY
-    } else if local && actions.contains(gtk::gdk::DragAction::MOVE) {
-        gtk::gdk::DragAction::MOVE
     } else {
         gtk::gdk::DragAction::empty()
     }

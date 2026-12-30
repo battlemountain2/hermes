@@ -1,11 +1,12 @@
-# GENERATED from tokens/matcha-tokens.json. Hermes theme: Matcha Dark
+# Matcha Dark: near-black Raycast glass, imported from Matcha Shell tokens
+# (crates/matcha-theme: #0E0F12 panel glass, 0.11 selection wash).
 name = "Matcha Dark"
-background = "#202228"
-surface = "#26282f"
-text = "#f2efe9"
+background = "#0e0f12"
+surface = "#17191f"
+text = "#f2f3f5"
 accent = "#8fb573"
 danger = "#e5484d"
-muted = "#33363f"
-highlight = "#3a3e47"
-border = "#454954"
-dim_text = "#a49f95"
+muted = "#1d2027"
+highlight = "#262a33"
+border = "#2c303a"
+dim_text = "#9aa0ab"

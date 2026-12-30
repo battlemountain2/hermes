@@ -73,9 +73,9 @@ theme = "azure-glow"
 
     assert!(preferences.single_click_previews);
     assert!(!preferences.search_open_files_directly);
-    assert_eq!(preferences.browser_mode, "columns");
+    assert_eq!(preferences.browser_mode, "explorer");
     assert_eq!(preferences.browser_density, "compact");
-    assert_eq!(preferences.interface_font, "maple");
+    assert_eq!(preferences.interface_font, "geist");
 }
 
 #[test]

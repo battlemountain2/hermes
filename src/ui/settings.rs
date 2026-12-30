@@ -153,15 +153,15 @@ fn general_page(
     let (font_row, interface_font) = settings_choice(
         "Interface font",
         "Choose the font used throughout Hermes and text previews.",
-        &["Maple Mono", "JetBrains Mono"],
-        u32::from(manager.interface_font() == "jetbrains"),
+        &["Geist", "Maple Mono", "JetBrains Mono"],
+        match manager.interface_font() { "maple" => 1, "jetbrains" => 2, _ => 0 },
     );
     let manager_for_font = manager.clone();
     interface_font.connect_selected_notify(move |font| {
-        manager_for_font.set_interface_font(if font.selected() == 1 {
-            "jetbrains"
-        } else {
-            "maple"
+        manager_for_font.set_interface_font(match font.selected() {
+            1 => "maple",
+            2 => "jetbrains",
+            _ => "geist",
         });
     });
     preferences.append(&font_row);

@@ -411,3 +411,50 @@ paned > separator {
 }
 headerbar button.search-action { min-width: 30px; padding: 5px; }
 headerbar button.search-action:hover { background: alpha(white, 0.09); }
+
+/* ---------- Matcha Shell glass pass (2026-12-30) ----------
+ * One material: near-black #0E0F12 at 0.68 glass, one specular rim on
+ * the top edge, selection is a quiet wash, no interior slabs. */
+window {
+  background-color: alpha(#0e0f12, 0.68);
+  box-shadow: inset 0 1px 0 alpha(white, 0.08);
+}
+headerbar, .tab-strip, .status-bar {
+  background-color: alpha(#0e0f12, 0.68);
+  background-image: none;
+  border-bottom: 1px solid alpha(white, 0.06);
+  box-shadow: inset 0 1px 0 alpha(white, 0.07);
+}
+.status-bar { border-bottom: none; border-top: 1px solid alpha(white, 0.06); }
+.sidebar {
+  background-color: alpha(#0e0f12, 0.68);
+  background-image: none;
+  border-right: 1px solid alpha(white, 0.06);
+  box-shadow: inset 0 1px 0 alpha(white, 0.05);
+}
+/* content sits on the glass, not on its own slab */
+.browser-pane, .columns, .column, .file-column, .columns-view,
+.miller-column, .file-list, scrolledwindow, viewport, listview,
+.mode-explorer, .mode-grid-columns, .directory-column, .grid-pane,
+.preview-pane, paned {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+}
+.preview-pane { border-left: 1px solid alpha(white, 0.06); }
+.column, .miller-column, .file-column { border-right: 1px solid alpha(white, 0.05); }
+/* selection wash, Matcha Shell 0.11 */
+.sidebar-row.active, .sidebar-row.active:hover,
+.file-list row:selected, .file-list row.active,
+.mode-explorer listview row:selected,
+.mode-grid-columns gridview child:selected,
+.directory-column listview row:selected,
+.tab-strip .file-tab.active {
+  background: alpha(white, 0.11);
+  box-shadow: inset 0 1px 0 alpha(white, 0.06);
+  color: #ffffff;
+}
+.sidebar-row:hover, .file-list row:hover,
+.mode-explorer listview row:hover,
+.directory-column listview row:hover { background: alpha(white, 0.05); }

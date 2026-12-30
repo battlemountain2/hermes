@@ -121,7 +121,8 @@ fn default_recent_folders_limit() -> u32 {
 }
 
 fn default_browser_mode() -> String {
-    "columns".to_owned()
+    // Details (the column table) is the default view.
+    "explorer".to_owned()
 }
 
 fn default_browser_density() -> String {
@@ -129,7 +130,7 @@ fn default_browser_density() -> String {
 }
 
 fn default_interface_font() -> String {
-    "maple".to_owned()
+    "geist".to_owned()
 }
 
 pub struct ThemeManager {
@@ -288,18 +289,18 @@ impl ThemeManager {
     }
 
     pub fn interface_font(&self) -> &str {
-        if self.preferences.borrow().interface_font == "jetbrains" {
-            "jetbrains"
-        } else {
-            "maple"
+        match self.preferences.borrow().interface_font.as_str() {
+            "jetbrains" => "jetbrains",
+            "maple" => "maple",
+            _ => "geist",
         }
     }
 
     pub fn set_interface_font(&self, font: &str) {
-        let font = if font == "jetbrains" {
-            "jetbrains"
-        } else {
-            "maple"
+        let font = match font {
+            "jetbrains" => "jetbrains",
+            "maple" => "maple",
+            _ => "geist",
         };
         self.preferences.borrow_mut().interface_font = font.to_owned();
         self.apply_selected();
