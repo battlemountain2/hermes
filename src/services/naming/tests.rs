@@ -84,5 +84,17 @@ fn split_dotfile_with_ext() {
 
 #[test]
 fn split_double_ext() {
-    assert_eq!(split_stem_extension("archive.tar.gz"), ("archive.tar", "gz"));
+    assert_eq!(
+        split_stem_extension("archive.tar.gz"),
+        ("archive.tar", "gz")
+    );
+}
+
+#[test]
+fn restored_suffix_avoids_collisions() {
+    let existing = ["report.pdf", "report (restored).pdf"];
+    let next = collision_safe_name_with_label("report.pdf", "restored", &|name| {
+        existing.contains(&name)
+    });
+    assert_eq!(next, "report (restored 2).pdf");
 }

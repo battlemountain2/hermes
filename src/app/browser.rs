@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     path::PathBuf,
     rc::{Rc, Weak},
     time::Duration,
@@ -14,7 +15,9 @@ use crate::{
         CompressArchiveRequest, CreateDirectoryRequest, CreateFileRequest, DeleteRequest,
         DirectoryChange, DirectoryEvent, DirectoryRequest, ExtractArchiveRequest, FileSource,
         LoadHandle, LocationValidationError, OperationEvent, OperationProvider, OperationRequestId,
-        PasteRequest, RenameRequest, RequestId, RestoreRequest, validate_basename,
+        PasteRequest, RenameRequest, RequestId, RestoreRequest,
+        undo::{UndoEntry, UndoHistory},
+        validate_basename,
     },
 };
 
@@ -26,14 +29,21 @@ pub struct BrowserColumnSnapshot {
     pub entries: Vec<FileEntry>,
     pub selected_positions: Vec<usize>,
     pub loading: bool,
+    pub notice: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 pub enum BrowserEvent {
     Reset,
-    TabStored { id: TrailId },
-    TabRestored { id: TrailId },
-    TabDiscarded { id: TrailId },
+    TabStored {
+        id: TrailId,
+    },
+    TabRestored {
+        id: TrailId,
+    },
+    TabDiscarded {
+        id: TrailId,
+    },
     ColumnsTruncated {
         len: usize,
     },
@@ -65,6 +75,10 @@ pub enum BrowserEvent {
     },
     LoadFinished {
         depth: usize,
+    },
+    LoadNotice {
+        depth: usize,
+        message: Option<String>,
     },
     LoadFailed {
         depth: usize,
@@ -124,6 +138,14 @@ pub enum BrowserEvent {
     TransferProgress {
         completed: usize,
         total: usize,
+        bytes_transferred: u64,
+        bytes_copied: u64,
+        total_bytes: Option<u64>,
+    },
+    TransferConflict {
+        source: FileEntry,
+        existing: FileEntry,
+        reply: crate::services::ConflictReply,
     },
     TransferItemCompleted {
         source: Location,
@@ -177,6 +199,16 @@ pub struct Browser {
     active_tab: RefCell<Option<TrailId>>,
     retained_tabs: RefCell<Vec<retained::RetainedTab>>,
     monitor_epoch: Cell<u64>,
+    undo_history: RefCell<UndoHistory>,
+    pending_undo: RefCell<std::collections::HashMap<OperationRequestId, UndoEntry>>,
+    completed_moves:
+        RefCell<std::collections::HashMap<OperationRequestId, Vec<(Location, Location)>>>,
+    pending_undo_move_requests: RefCell<std::collections::HashSet<OperationRequestId>>,
+    pending_renames: RefCell<VecDeque<(FileEntry, String)>>,
+    pending_undo_transfers: RefCell<VecDeque<(Location, Vec<Location>, Vec<Option<String>>)>>,
+    active_batch_done: RefCell<Vec<(Location, String, String)>>,
+    recording_batch_undo: Cell<bool>,
+    suppress_trash_undo: Cell<bool>,
 }
 
 impl Browser {
@@ -204,6 +236,15 @@ impl Browser {
             active_tab: RefCell::new(None),
             retained_tabs: RefCell::new(Vec::new()),
             monitor_epoch: Cell::new(0),
+            undo_history: RefCell::new(UndoHistory::new()),
+            pending_undo: RefCell::new(std::collections::HashMap::new()),
+            completed_moves: RefCell::new(std::collections::HashMap::new()),
+            pending_undo_move_requests: RefCell::new(std::collections::HashSet::new()),
+            pending_renames: RefCell::new(VecDeque::new()),
+            pending_undo_transfers: RefCell::new(VecDeque::new()),
+            active_batch_done: RefCell::new(Vec::new()),
+            recording_batch_undo: Cell::new(true),
+            suppress_trash_undo: Cell::new(false),
         })
     }
 
@@ -230,6 +271,8 @@ impl Browser {
             .unwrap_or_else(|| {
                 if input == "trash:///" {
                     Location::uri(input)
+                } else if input == "home:///" || input == "home" {
+                    Location::uri("home:///")
                 } else {
                     Location::local(PathBuf::from(input))
                 }
@@ -399,7 +442,7 @@ impl Browser {
             DirectoryRequest {
                 id: request_id,
                 location,
-                batch_size: 128,
+                batch_size: 1024,
                 include_hidden: self.preferences.get().show_hidden,
             },
             emit,
@@ -487,8 +530,16 @@ impl Browser {
     }
 
     pub fn toggle_hidden(self: &Rc<Self>) {
+        self.set_show_hidden(!self.preferences.get().show_hidden);
+    }
+
+    pub fn set_show_hidden(self: &Rc<Self>, show_hidden: bool) {
+        if self.preferences.get().show_hidden == show_hidden {
+            return;
+        }
+        self.close_peek();
         let mut preferences = self.preferences.get();
-        preferences.show_hidden = !preferences.show_hidden;
+        preferences.show_hidden = show_hidden;
         self.preferences.set(preferences);
 
         let locations = {
@@ -534,7 +585,8 @@ impl Browser {
                 return;
             };
             if browser.monitor_epoch.get() != epoch
-                || browser.pending_sort.get() != Some((generation, depth)) {
+                || browser.pending_sort.get() != Some((generation, depth))
+            {
                 return;
             }
             let result = {
@@ -565,6 +617,17 @@ impl Browser {
 
     pub fn can_go_back(&self) -> bool {
         self.state.borrow().can_go_back()
+    }
+
+    pub fn back_locations(&self) -> Vec<Location> {
+        self.state.borrow().back_locations()
+    }
+
+    pub fn back_to(self: &Rc<Self>, steps: usize) {
+        let target = self.state.borrow_mut().go_back_to(steps);
+        if let Some(target) = target {
+            self.restore_path(target);
+        }
     }
 
     pub fn can_go_forward(&self) -> bool {
@@ -614,6 +677,14 @@ impl Browser {
         self.state.borrow().column_preferences(depth)
     }
 
+    pub fn column_location(&self, depth: usize) -> Option<Location> {
+        self.state
+            .borrow()
+            .columns
+            .get(depth)
+            .map(|c| c.location.clone())
+    }
+
     pub fn set_preferences(&self, preferences: ViewPreferences) {
         self.preferences.set(preferences);
         self.state.borrow_mut().set_preferences(preferences);
@@ -627,6 +698,7 @@ impl Browser {
             entries: column.entries.clone(),
             selected_positions: state.selected_positions(depth),
             loading: column.load_state == crate::app::navigation::LoadState::Loading,
+            notice: column.notice.clone(),
         })
     }
 
@@ -654,7 +726,16 @@ impl Browser {
     }
 
     pub fn column_entries(&self, depth: usize) -> Option<Vec<FileEntry>> {
-        self.state.borrow().columns.get(depth).map(|col| col.entries.clone())
+        self.state
+            .borrow()
+            .columns
+            .get(depth)
+            .map(|col| col.entries.clone())
+    }
+
+    #[cfg(test)]
+    pub fn selected_positions(&self, depth: usize) -> Vec<usize> {
+        self.state.borrow().selected_positions(depth)
     }
 
     pub fn position_of_path(&self, depth: usize, path: &std::path::Path) -> Option<usize> {
@@ -668,11 +749,45 @@ impl Browser {
     }
 
     pub fn set_selection(&self, depth: usize, positions: &[usize], focused: Option<usize>) {
-        let changed = self.state.borrow_mut().set_selection(depth, positions, focused);
+        let changed = self
+            .state
+            .borrow_mut()
+            .set_selection(depth, positions, focused);
         if changed {
             tracing::debug!(depth, selected = positions.len(), "selection changed");
             self.emit(BrowserEvent::SelectionEdited);
         }
+    }
+
+    pub(crate) fn select_locations(&self, depth: usize, locations: &[Location]) -> bool {
+        let mut state = self.state.borrow_mut();
+        let Some(column) = state.columns.get(depth) else {
+            return false;
+        };
+        let mut positions = Vec::new();
+        for location in locations {
+            if let Some(position) = column
+                .entries
+                .iter()
+                .position(|entry| &entry.location == location)
+                && !positions.contains(&position)
+            {
+                positions.push(position);
+            }
+        }
+        let Some(focused) = positions.first().copied() else {
+            return false;
+        };
+        if !state.set_selection(depth, &positions, Some(focused)) {
+            return false;
+        }
+        drop(state);
+        self.emit(BrowserEvent::SelectionSetChanged {
+            depth,
+            positions,
+            focused,
+        });
+        true
     }
 
     pub fn select_all(&self, depth: usize) {
@@ -700,11 +815,44 @@ impl Browser {
         }
     }
 
+    pub fn invert_selection(&self, depth: usize) {
+        let (count, current_selection) = {
+            let state = self.state.borrow();
+            let Some(column) = state.columns.get(depth) else {
+                return;
+            };
+            (column.entries.len(), state.selected_positions(depth))
+        };
+        if count == 0 {
+            return;
+        }
+        let positions: Vec<_> = (0..count)
+            .filter(|pos| !current_selection.contains(pos))
+            .collect();
+        let focused = positions.last().copied();
+        if self
+            .state
+            .borrow_mut()
+            .set_selection(depth, &positions, focused)
+        {
+            let focused = focused.unwrap_or(0);
+            self.emit(BrowserEvent::SelectionSetChanged {
+                depth,
+                positions,
+                focused,
+            });
+        }
+    }
+
     pub fn active_child_position(&self, depth: usize) -> Option<usize> {
         self.state.borrow().active_child_position(depth)
     }
 
     pub fn rename(self: &Rc<Self>, entry: FileEntry, new_name: String) {
+        self.rename_inner(entry, new_name, true);
+    }
+
+    fn rename_inner(self: &Rc<Self>, entry: FileEntry, new_name: String, record_undo: bool) {
         if let Err(message) = validate_basename(&new_name) {
             self.emit(BrowserEvent::RenameFailed {
                 message: message.to_owned(),
@@ -720,6 +868,28 @@ impl Browser {
         let Some(request_id) = self.begin_operation(true) else {
             return;
         };
+        if record_undo {
+            let old_name = entry.display_name.clone();
+            let target_location = entry
+                .location
+                .parent()
+                .map(|parent| {
+                    if let Some(path) = parent.native_path() {
+                        Location::local(path.join(&new_name))
+                    } else {
+                        entry.location.clone()
+                    }
+                })
+                .unwrap_or_else(|| entry.location.clone());
+            self.pending_undo.borrow_mut().insert(
+                request_id,
+                UndoEntry::Rename {
+                    location: target_location,
+                    old_name,
+                    new_name: new_name.clone(),
+                },
+            );
+        }
         let emit = self.operation_callback(request_id, true);
         let load = provider.rename(
             RenameRequest {
@@ -730,6 +900,201 @@ impl Browser {
             emit,
         );
         self.attach_operation_load(request_id, load);
+    }
+
+    pub fn batch_rename(self: &Rc<Self>, renames: Vec<(FileEntry, String)>) {
+        if renames.is_empty() {
+            return;
+        }
+        if self.current_operation.get().is_some() {
+            self.emit(BrowserEvent::OperationRejected {
+                message: "Wait for the current file operation to finish".to_owned(),
+            });
+            return;
+        }
+        for (_, new_name) in &renames {
+            if let Err(message) = validate_basename(new_name) {
+                self.emit(BrowserEvent::RenameFailed {
+                    message: message.to_owned(),
+                });
+                return;
+            }
+        }
+        self.active_batch_done.borrow_mut().clear();
+        self.recording_batch_undo.set(true);
+        self.pending_renames.replace(renames.into());
+        self.start_next_queued_rename();
+    }
+
+    fn start_next_queued_rename(self: &Rc<Self>) -> bool {
+        let Some((entry, new_name)) = self.pending_renames.borrow_mut().pop_front() else {
+            let done = std::mem::take(&mut *self.active_batch_done.borrow_mut());
+            if self.recording_batch_undo.get() && !done.is_empty() {
+                self.undo_history
+                    .borrow_mut()
+                    .push(UndoEntry::BatchRename { renames: done });
+            }
+            self.recording_batch_undo.set(true);
+            return false;
+        };
+        let old_name = entry.display_name.clone();
+        let target_location = entry
+            .location
+            .parent()
+            .and_then(|parent| parent.native_path().map(|p| Location::local(p.join(&new_name))))
+            .unwrap_or_else(|| entry.location.clone());
+        if self.recording_batch_undo.get() {
+            self.active_batch_done
+                .borrow_mut()
+                .push((target_location, old_name, new_name.clone()));
+        }
+        self.rename_inner(entry, new_name, false);
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo_history.borrow().can_undo()
+    }
+
+    pub fn describe_last_undo(&self) -> Option<String> {
+        self.undo_history.borrow().describe_last()
+    }
+
+    pub fn undo_last(self: &Rc<Self>) -> Option<String> {
+        if self.current_operation.get().is_some() {
+            return None;
+        }
+        let weak = Rc::downgrade(self);
+        self.undo_history.borrow_mut().undo_with(|entry| {
+            let Some(browser) = weak.upgrade() else {
+                return false;
+            };
+            match entry {
+                UndoEntry::Rename {
+                    location,
+                    old_name,
+                    new_name,
+                } => {
+                    let Some(path) = location.native_path() else {
+                        return false;
+                    };
+                    let entry = FileEntry(Rc::new(crate::model::FileEntryInner {
+                        location: location.clone(),
+                        native_name: path
+                            .file_name()
+                            .map(std::ffi::OsStr::to_os_string)
+                            .unwrap_or_else(|| new_name.clone().into()),
+                        display_name: new_name,
+                        kind: if path.is_dir() {
+                            crate::model::EntryKind::Directory
+                        } else {
+                            crate::model::EntryKind::File
+                        },
+                        size: crate::model::MetadataValue::Unknown,
+                        modified_unix_seconds: crate::model::MetadataValue::Unknown,
+                        music_tags: None, trash_info: None,
+                    }));
+                    browser.rename_inner(entry, old_name, false);
+                    true
+                }
+                UndoEntry::BatchRename { renames } => {
+                    let queue: Vec<(FileEntry, String)> = renames
+                        .into_iter()
+                        .rev()
+                        .filter_map(|(location, old_name, new_name)| {
+                            let path = location.native_path()?;
+                            let entry = FileEntry(Rc::new(crate::model::FileEntryInner {
+                                location: location.clone(),
+                                native_name: path
+                                    .file_name()
+                                    .map(std::ffi::OsStr::to_os_string)
+                                    .unwrap_or_else(|| new_name.clone().into()),
+                                display_name: new_name,
+                                kind: if path.is_dir() {
+                                    crate::model::EntryKind::Directory
+                                } else {
+                                    crate::model::EntryKind::File
+                                },
+                                size: crate::model::MetadataValue::Unknown,
+                                modified_unix_seconds: crate::model::MetadataValue::Unknown,
+                                music_tags: None, trash_info: None,
+                            }));
+                            Some((entry, old_name))
+                        })
+                        .collect();
+                    if queue.is_empty() {
+                        return false;
+                    }
+                    browser.active_batch_done.borrow_mut().clear();
+                    browser.recording_batch_undo.set(false);
+                    browser.pending_renames.replace(queue.into());
+                    browser.start_next_queued_rename()
+                }
+                UndoEntry::Trash { entries } => {
+                    browser.restore(entries);
+                    true
+                }
+                UndoEntry::Create { location } => {
+                    let Some(entry) = stub_entry_for_location(&location) else {
+                        return false;
+                    };
+                    browser.suppress_trash_undo.set(true);
+                    browser.delete(vec![entry], false);
+                    true
+                }
+                UndoEntry::Duplicate { created } => {
+                    let entries: Vec<FileEntry> = created
+                        .iter()
+                        .filter_map(stub_entry_for_location)
+                        .collect();
+                    if entries.is_empty() {
+                        return false;
+                    }
+                    browser.suppress_trash_undo.set(true);
+                    browser.delete(entries, false);
+                    true
+                }
+                UndoEntry::Move { moved } => {
+                    let mut by_parent: std::collections::BTreeMap<
+                        std::path::PathBuf,
+                        (Vec<Location>, Vec<Option<String>>),
+                    > = std::collections::BTreeMap::new();
+                    for (original_source, current_target) in moved {
+                        let Some(source_path) = original_source.native_path() else {
+                            continue;
+                        };
+                        let Some(parent) = source_path.parent() else {
+                            continue;
+                        };
+                        let orig_name = source_path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned());
+                        let entry = by_parent.entry(parent.to_path_buf()).or_default();
+                        entry.0.push(current_target);
+                        entry.1.push(orig_name);
+                    }
+                    let queue: VecDeque<(Location, Vec<Location>, Vec<Option<String>>)> = by_parent
+                        .into_iter()
+                        .map(|(parent, (items, names))| (Location::local(parent), items, names))
+                        .collect();
+                    if queue.is_empty() {
+                        return false;
+                    }
+                    browser.pending_undo_transfers.replace(queue);
+                    browser.start_next_undo_transfer()
+                }
+            }
+        })
+    }
+
+    fn start_next_undo_transfer(self: &Rc<Self>) -> bool {
+        let Some((destination, sources, target_names)) =
+            self.pending_undo_transfers.borrow_mut().pop_front()
+        else {
+            return false;
+        };
+        self.transfer_inner(destination, sources, target_names, true, false, false);
+        true
     }
 
     pub fn create_directory(self: &Rc<Self>, parent: Location, name: String) {
@@ -748,6 +1113,14 @@ impl Browser {
         let Some(request_id) = self.begin_operation(false) else {
             return;
         };
+        if let Some(parent_path) = parent.native_path() {
+            self.pending_undo.borrow_mut().insert(
+                request_id,
+                UndoEntry::Create {
+                    location: Location::local(parent_path.join(&name)),
+                },
+            );
+        }
         let load = provider.create_directory(
             CreateDirectoryRequest {
                 id: request_id,
@@ -775,6 +1148,14 @@ impl Browser {
         let Some(request_id) = self.begin_operation(false) else {
             return;
         };
+        if let Some(parent_path) = parent.native_path() {
+            self.pending_undo.borrow_mut().insert(
+                request_id,
+                UndoEntry::Create {
+                    location: Location::local(parent_path.join(&name)),
+                },
+            );
+        }
         let load = provider.create_file(
             CreateFileRequest {
                 id: request_id,
@@ -790,8 +1171,56 @@ impl Browser {
         self: &Rc<Self>,
         destination: Location,
         sources: Vec<Location>,
+        target_names: Vec<Option<String>>,
         move_sources: bool,
         overwrite_existing: bool,
+    ) {
+        self.transfer_inner(
+            destination,
+            sources,
+            target_names,
+            move_sources,
+            overwrite_existing,
+            true,
+        );
+    }
+
+    pub fn duplicate_transfer(
+        self: &Rc<Self>,
+        destination: Location,
+        sources: Vec<Location>,
+        target_names: Vec<Option<String>>,
+    ) {
+        if sources.is_empty() {
+            return;
+        }
+        let created: Vec<Location> = destination
+            .native_path()
+            .map(|dest| {
+                target_names
+                    .iter()
+                    .filter_map(|name| name.as_ref().map(|n| Location::local(dest.join(n))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.transfer_inner(destination, sources, target_names, false, false, false);
+        if !created.is_empty()
+            && let Some(request_id) = self.current_operation.get()
+        {
+            self.pending_undo
+                .borrow_mut()
+                .insert(request_id, UndoEntry::Duplicate { created });
+        }
+    }
+
+    fn transfer_inner(
+        self: &Rc<Self>,
+        destination: Location,
+        sources: Vec<Location>,
+        target_names: Vec<Option<String>>,
+        move_sources: bool,
+        overwrite_existing: bool,
+        record_undo: bool,
     ) {
         if sources.is_empty() {
             return;
@@ -808,6 +1237,11 @@ impl Browser {
         self.transfer_operation.set(true);
         self.transfer_sources.replace(sources.clone());
         self.transfer_move_sources.set(move_sources);
+        if record_undo && move_sources && destination.native_path().is_some() {
+            self.pending_undo_move_requests
+                .borrow_mut()
+                .insert(request_id);
+        }
         self.emit(BrowserEvent::TransferStarted {
             total: sources.len(),
         });
@@ -819,6 +1253,7 @@ impl Browser {
                 id: request_id,
                 destination,
                 sources,
+                target_names,
                 move_sources,
                 overwrite_existing,
             },
@@ -1014,6 +1449,7 @@ impl Browser {
                 | OperationEvent::Created { request_id }
                 | OperationEvent::Pasted { request_id }
                 | OperationEvent::TransferProgress { request_id, .. }
+                | OperationEvent::TransferConflict { request_id, .. }
                 | OperationEvent::TransferItemCompleted { request_id, .. }
                 | OperationEvent::TransferCompletedWithErrors { request_id, .. }
                 | OperationEvent::DeleteProgress { request_id, .. }
@@ -1021,15 +1457,42 @@ impl Browser {
                 | OperationEvent::ArchiveProgress { request_id, .. }
                 | OperationEvent::ArchiveCompleted { request_id, .. }
                 | OperationEvent::Deleted { request_id, .. }
+                | OperationEvent::Trashed { request_id, .. }
                 | OperationEvent::CompletedWithErrors { request_id, .. }
                 | OperationEvent::Restored { request_id, .. }
                 | OperationEvent::RestoreCompletedWithErrors { request_id, .. }
                 | OperationEvent::Failed { request_id, .. } => *request_id,
             };
             if event_id != request_id || browser.current_operation.get() != Some(event_id) {
+                if let OperationEvent::TransferConflict { reply, .. } = &event {
+                    reply.respond(crate::services::ConflictResolution {
+                        action: crate::services::ConflictAction::Cancel,
+                        apply_to_remaining: false,
+                    });
+                }
                 return;
             }
-            if let OperationEvent::TransferItemCompleted { source, move_source, .. } = &event {
+            if let OperationEvent::TransferConflict {
+                source,
+                existing,
+                reply,
+                ..
+            } = &event
+            {
+                browser.emit(BrowserEvent::TransferConflict {
+                    source: source.clone(),
+                    existing: existing.clone(),
+                    reply: reply.clone(),
+                });
+                return;
+            }
+            if let OperationEvent::TransferItemCompleted {
+                request_id,
+                source,
+                move_source,
+                target,
+            } = &event
+            {
                 if !browser.transfer_operation.get()
                     || *move_source != browser.transfer_move_sources.get()
                 {
@@ -1041,10 +1504,39 @@ impl Browser {
                 }
                 sources.retain(|location| location != source);
                 drop(sources);
+                if *move_source
+                    && browser
+                        .pending_undo_move_requests
+                        .borrow()
+                        .contains(request_id)
+                    && let Some(target) = target.clone()
+                {
+                    browser
+                        .completed_moves
+                        .borrow_mut()
+                        .entry(*request_id)
+                        .or_default()
+                        .push((source.clone(), target));
+                }
                 browser.emit(BrowserEvent::TransferItemCompleted {
                     source: source.clone(),
                     move_source: *move_source,
                 });
+                return;
+            }
+            if let OperationEvent::Trashed {
+                entries,
+                ..
+            } = &event
+            {
+                if !entries.is_empty() && !browser.suppress_trash_undo.get() {
+                    browser
+                        .undo_history
+                        .borrow_mut()
+                        .push(UndoEntry::Trash {
+                            entries: entries.clone(),
+                        });
+                }
                 return;
             }
             if let OperationEvent::DeleteProgress {
@@ -1084,12 +1576,20 @@ impl Browser {
                 return;
             }
             if let OperationEvent::TransferProgress {
-                completed, total, ..
+                completed,
+                total,
+                bytes_transferred,
+                bytes_copied,
+                total_bytes,
+                ..
             } = &event
             {
                 browser.emit(BrowserEvent::TransferProgress {
                     completed: *completed,
                     total: *total,
+                    bytes_transferred: *bytes_transferred,
+                    bytes_copied: *bytes_copied,
+                    total_bytes: *total_bytes,
                 });
                 return;
             }
@@ -1105,10 +1605,27 @@ impl Browser {
             }
             browser.finish_operation();
             match event {
-                OperationEvent::Failed { message, .. } if rename => {
+                OperationEvent::Failed {
+                    request_id: done_id,
+                    message,
+                } if rename => {
+                    browser.pending_undo.borrow_mut().remove(&done_id);
+                    if !browser.pending_renames.borrow().is_empty() {
+                        browser.pending_renames.borrow_mut().clear();
+                        browser.active_batch_done.borrow_mut().clear();
+                        browser.recording_batch_undo.set(true);
+                    }
                     browser.emit(BrowserEvent::RenameFailed { message });
                 }
-                OperationEvent::Failed { message, .. } => {
+                OperationEvent::Failed {
+                    request_id: done_id,
+                    message,
+                } => {
+                    browser.suppress_trash_undo.set(false);
+                    browser.pending_undo.borrow_mut().remove(&done_id);
+                    browser.pending_undo_move_requests.borrow_mut().remove(&done_id);
+                    browser.completed_moves.borrow_mut().remove(&done_id);
+                    browser.pending_undo_transfers.borrow_mut().clear();
                     browser.emit(BrowserEvent::OperationFailed { message });
                 }
                 OperationEvent::CompletedWithErrors {
@@ -1116,11 +1633,13 @@ impl Browser {
                     message,
                     ..
                 } => {
+                    browser.suppress_trash_undo.set(false);
                     browser.remove_deleted_locations(&deleted_locations);
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
                 OperationEvent::Deleted { locations, .. }
                 | OperationEvent::Restored { locations, .. } => {
+                    browser.suppress_trash_undo.set(false);
                     browser.remove_deleted_locations(&locations);
                 }
                 OperationEvent::RestoreCompletedWithErrors {
@@ -1131,20 +1650,73 @@ impl Browser {
                     browser.remove_deleted_locations(&restored_locations);
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
-                OperationEvent::Renamed { .. } => browser.emit(BrowserEvent::RenameCompleted),
-                OperationEvent::TransferCompletedWithErrors { message, .. } => {
+                OperationEvent::Renamed { request_id: done_id } => {
+                    if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
+                        browser.undo_history.borrow_mut().push(undo_entry);
+                    }
+                    let more = browser.start_next_queued_rename();
+                    if !more {
+                        browser.emit(BrowserEvent::RenameCompleted);
+                    }
+                }
+                OperationEvent::TransferCompletedWithErrors {
+                    request_id: done_id,
+                    message,
+                } => {
+                    browser.pending_undo.borrow_mut().remove(&done_id);
+                    let was_tracked = browser
+                        .pending_undo_move_requests
+                        .borrow_mut()
+                        .remove(&done_id);
+                    if was_tracked
+                        && let Some(moved) = browser.completed_moves.borrow_mut().remove(&done_id)
+                        && !moved.is_empty()
+                    {
+                        browser
+                            .undo_history
+                            .borrow_mut()
+                            .push(UndoEntry::Move { moved });
+                    } else {
+                        browser.completed_moves.borrow_mut().remove(&done_id);
+                    }
+                    browser.pending_undo_transfers.borrow_mut().clear();
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
-                OperationEvent::Created { .. } => {
+                OperationEvent::Created { request_id: done_id } => {
+                    if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
+                        browser.undo_history.borrow_mut().push(undo_entry);
+                    }
                     if let Some(depth) = browser.active_depth() {
                         browser.refresh_column(depth);
                     }
                 }
-                OperationEvent::Pasted { .. } => {}
+                OperationEvent::Pasted { request_id: done_id } => {
+                    if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
+                        browser.undo_history.borrow_mut().push(undo_entry);
+                    }
+                    let was_tracked = browser
+                        .pending_undo_move_requests
+                        .borrow_mut()
+                        .remove(&done_id);
+                    if was_tracked
+                        && let Some(moved) = browser.completed_moves.borrow_mut().remove(&done_id)
+                        && !moved.is_empty()
+                    {
+                        browser
+                            .undo_history
+                            .borrow_mut()
+                            .push(UndoEntry::Move { moved });
+                    } else {
+                        browser.completed_moves.borrow_mut().remove(&done_id);
+                    }
+                    let _ = browser.start_next_undo_transfer();
+                }
+                OperationEvent::Trashed { .. } => {}
                 OperationEvent::ArchiveCompleted { refresh, .. } => {
                     browser.refresh_location(&refresh);
                 }
                 OperationEvent::DeleteProgress { .. }
+                | OperationEvent::TransferConflict { .. }
                 | OperationEvent::RestoreProgress { .. }
                 | OperationEvent::TransferItemCompleted { .. }
                 | OperationEvent::TransferProgress { .. } => {}
@@ -1199,6 +1771,14 @@ impl Browser {
         };
         if entry.is_directory() {
             self.navigate(entry.location.clone());
+        } else if is_archive_entry(&entry) {
+            if let Some(path) = entry.location.native_path() {
+                self.navigate(Location::uri(format!("archive://{}/", path.display())));
+                return;
+            }
+            self.emit(BrowserEvent::OpenRequested {
+                location: entry.location.clone(),
+            });
         } else {
             self.emit(BrowserEvent::OpenRequested {
                 location: entry.location.clone(),
@@ -1251,6 +1831,17 @@ impl Browser {
 
         if entry.is_directory() {
             self.descend(depth, entry.location.clone());
+        } else if is_archive_entry(&entry) {
+            if let Some(path) = entry.location.native_path() {
+                self.descend(
+                    depth,
+                    Location::uri(format!("archive://{}/", path.display())),
+                );
+                return;
+            }
+            self.emit(BrowserEvent::OpenRequested {
+                location: entry.location.clone(),
+            });
         } else {
             self.emit(BrowserEvent::OpenRequested {
                 location: entry.location.clone(),
@@ -1327,7 +1918,7 @@ impl Browser {
             DirectoryRequest {
                 id: request_id,
                 location,
-                batch_size: 128,
+                batch_size: 1024,
                 include_hidden: self.preferences.get().show_hidden,
             },
             emit,
@@ -1449,7 +2040,9 @@ impl Browser {
                     self.emit(BrowserEvent::ColumnReloaded { depth });
                 } else if state.restart_peek(request_id) {
                     drop(state);
-                    self.emit(BrowserEvent::PeekEntriesReplaced { entries: Vec::new() });
+                    self.emit(BrowserEvent::PeekEntriesReplaced {
+                        entries: Vec::new(),
+                    });
                 }
             }
             DirectoryEvent::Snapshot {
@@ -1507,8 +2100,21 @@ impl Browser {
                     self.emit(BrowserEvent::PeekEntriesReplaced { entries });
                 }
             }
-            DirectoryEvent::MusicMetadata { request_id, entries } => {
+            DirectoryEvent::MusicMetadata {
+                request_id,
+                entries,
+            } => {
                 self.refresh_music_order(request_id, &entries);
+            }
+            DirectoryEvent::Notice {
+                request_id,
+                message,
+            } => {
+                let mut state = self.state.borrow_mut();
+                if let Some(depth) = state.set_notice(request_id, message.clone()) {
+                    drop(state);
+                    self.emit(BrowserEvent::LoadNotice { depth, message });
+                }
             }
             DirectoryEvent::Finished { request_id } => {
                 self.refresh_music_order(request_id, &[]);
@@ -1573,6 +2179,30 @@ impl Browser {
     }
 }
 
+fn stub_entry_for_location(location: &Location) -> Option<FileEntry> {
+    let path = location.native_path()?;
+    let native_name = path
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_else(|| location.display_name().into());
+    let display_name = location.display_name();
+    let kind = if path.is_dir() {
+        crate::model::EntryKind::Directory
+    } else {
+        crate::model::EntryKind::File
+    };
+    Some(FileEntry(Rc::new(crate::model::FileEntryInner {
+        music_tags: None,
+        trash_info: None,
+        location: location.clone(),
+        native_name,
+        display_name,
+        kind,
+        size: crate::model::MetadataValue::Unknown,
+        modified_unix_seconds: crate::model::MetadataValue::Unknown,
+    })))
+}
+
 fn deletion_parent_location(location: &Location) -> Option<Location> {
     if location
         .uri_value()
@@ -1582,6 +2212,10 @@ fn deletion_parent_location(location: &Location) -> Option<Location> {
     } else {
         location.parent()
     }
+}
+
+fn is_archive_entry(entry: &FileEntry) -> bool {
+    crate::services::classify_by_name(&entry.native_name) == crate::services::FormatFamily::Archive
 }
 
 #[cfg(test)]

@@ -1,157 +1,156 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Opens Matcha Quick Look on the current selection or view, and moves the
-//! selection here as the user browses there.
-
 use std::{
-    cell::RefCell,
-    io::{BufRead, BufReader, Write},
-    os::unix::ffi::{OsStrExt, OsStringExt},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    cell::{Cell, RefCell},
+    rc::Rc,
 };
 
-use gtk::glib;
+use gtk::{glib, prelude::*};
 
-use crate::model::Location;
+use crate::{adapters::LocalPreviewProvider, model::FileEntry, ui::preview::PreviewDrawer};
 
-use super::browser::{BrowserView, WeakBrowserView};
+#[cfg(test)]
+mod tests;
 
-/// Quick Look's own list limit. Larger folders send the rows around the focus.
-const MAX_ITEMS: usize = 20_000;
+type AdjacentEntryHandler = Rc<dyn Fn() -> Option<FileEntry>>;
 
-/// What Quick Look may browse, in the order the view shows it.
-pub(super) struct Context {
-    pub paths: Vec<PathBuf>,
-    pub start: PathBuf,
-    /// The column to keep in step. `None` when browsing a multiple selection,
-    /// which must survive the preview.
-    pub follow: Option<usize>,
+pub struct QuickLookModal {
+    window: gtk::Window,
+    drawer: PreviewDrawer,
+    is_open: Cell<bool>,
+    on_next: RefCell<Option<AdjacentEntryHandler>>,
+    on_prev: RefCell<Option<AdjacentEntryHandler>>,
 }
 
-impl Context {
-    fn trim(&mut self) {
-        if self.paths.len() > MAX_ITEMS {
-            let at = self.paths.iter().position(|path| *path == self.start).unwrap_or(0);
-            let first = at.saturating_sub(MAX_ITEMS / 2).min(self.paths.len() - MAX_ITEMS);
-            self.paths = self.paths.split_off(first);
-            self.paths.truncate(MAX_ITEMS);
-        }
-    }
-}
+impl QuickLookModal {
+    pub fn new() -> Rc<Self> {
+        let window = gtk::Window::builder()
+            .title("Quick Look")
+            .default_width(850)
+            .default_height(600)
+            .destroy_with_parent(true)
+            .build();
+        window.add_css_class("quick-look-window");
 
-thread_local! {
-    /// One preview at a time, across every window of this process.
-    static OPEN: RefCell<Option<Preview>> = const { RefCell::new(None) };
-}
+        let drawer = PreviewDrawer::new(Rc::new(LocalPreviewProvider));
+        let drawer_widget = drawer.widget();
+        drawer_widget.set_vexpand(true);
+        drawer_widget.set_hexpand(true);
 
-struct Preview {
-    child: Child,
-    follow: Option<(WeakBrowserView, usize, Location)>,
-}
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        footer.add_css_class("quick-look-footer");
+        footer.set_halign(gtk::Align::Center);
+        footer.set_valign(gtk::Align::Center);
 
-fn close_open_preview() {
-    if let Some(Preview { mut child, .. }) = OPEN.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
+        let hint = gtk::Label::new(Some("← / →  navigate    Space / Esc  close"));
+        hint.add_css_class("quick-look-hint");
+        footer.append(&hint);
 
-pub(super) fn is_open() -> bool {
-    OPEN.with_borrow(Option::is_some)
-}
+        let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        layout.append(&drawer_widget);
+        layout.append(&footer);
 
-pub(super) fn close() {
-    close_open_preview();
-}
+        window.set_child(Some(&layout));
 
-/// The Matcha Shell installs Quick Look under ~/.local/lib/matcha, which is
-/// not on PATH, so resolve it explicitly before falling back to PATH.
-fn quicklook_program() -> PathBuf {
-    if let Some(program) = std::env::var_os("MATCHA_QUICKLOOK")
-        && !program.is_empty()
-    {
-        return PathBuf::from(program);
-    }
-    let home = glib::home_dir();
-    for candidate in [
-        home.join(".local/lib/matcha/matcha-quicklook"),
-        home.join(".local/bin/matcha-quicklook"),
-    ] {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    PathBuf::from("matcha-quicklook")
-}
-
-/// Runs on the main thread for each file preview `id` shows.
-fn follow(id: u32, path: &Path) {
-    let target = OPEN.with_borrow(|open| {
-        open.as_ref().filter(|preview| preview.child.id() == id)?.follow.clone()
-    });
-    if let Some((view, depth, folder)) = target
-        && let Some(view) = view.upgrade()
-        && view.browser().location_at(depth) == Some(folder)
-    {
-        view.reveal_path(depth, path);
-    }
-}
-
-/// Returns false when there is nothing local to show or Quick Look is not
-/// installed, so the caller can use the built-in preview.
-pub(super) fn open(view: &BrowserView) -> bool {
-    let Some(mut context) = view.quick_look_context() else { return false };
-    context.trim();
-    let spawned = Command::new(quicklook_program())
-        .args(["--report", "--files0-from", "-", "--"])
-        .arg(&context.start)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = spawned else { return false };
-    close_open_preview();
-    let (Some(mut list), Some(shown)) = (child.stdin.take(), child.stdout.take()) else { return false };
-    let id = child.id();
-    let follow_target = context.follow.and_then(|depth| {
-        Some((view.downgrade(), depth, view.browser().location_at(depth)?))
-    });
-    OPEN.set(Some(Preview { child, follow: follow_target }));
-
-    let paths = std::mem::take(&mut context.paths);
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        for path in paths {
-            bytes.extend_from_slice(path.as_os_str().as_bytes());
-            bytes.push(0);
-        }
-        // A closed pipe only means the preview was dismissed early.
-        let _ = list.write_all(&bytes);
-    });
-
-    std::thread::spawn(move || {
-        for path in BufReader::new(shown).split(0).map_while(Result::ok) {
-            let path = PathBuf::from(std::ffi::OsString::from_vec(path));
-            glib::MainContext::default().invoke(move || follow(id, &path));
-        }
-        // End of output means the preview closed. Collect its exit status.
-        glib::MainContext::default().invoke(move || {
-            if OPEN.with_borrow(|open| open.as_ref().is_some_and(|preview| preview.child.id() == id)) {
-                close_open_preview();
-            }
+        let this = Rc::new(Self {
+            window: window.clone(),
+            drawer: drawer.clone(),
+            is_open: Cell::new(false),
+            on_next: RefCell::new(None),
+            on_prev: RefCell::new(None),
         });
-    });
-    true
-}
 
+        // Window close handler
+        let weak = Rc::downgrade(&this);
+        window.connect_close_request(move |win| {
+            if let Some(modal) = weak.upgrade() {
+                modal.is_open.set(false);
+                modal.drawer.close();
+            }
+            win.set_visible(false);
+            glib::Propagation::Stop
+        });
 
-#[test]
-fn huge_folders_keep_the_rows_around_the_focus() {
-    let paths: Vec<PathBuf> = (0..50_000).map(|i| PathBuf::from(format!("/x/{i}"))).collect();
-    for at in [0, 25_000, 49_999] {
-        let mut context = Context { paths: paths.clone(), start: paths[at].clone(), follow: None };
-        context.trim();
-        assert_eq!(context.paths.len(), MAX_ITEMS);
-        assert!(context.paths.contains(&paths[at]));
+        // Keyboard navigation controller
+        let weak_keys = Rc::downgrade(&this);
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(modal) = weak_keys.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gtk::gdk::Key::Escape || key == gtk::gdk::Key::space {
+                modal.close();
+                return glib::Propagation::Stop;
+            }
+            if matches!(key, gtk::gdk::Key::Right | gtk::gdk::Key::Down)
+                && let Some(next_fn) = modal.on_next.borrow().as_ref()
+                && let Some(entry) = next_fn()
+            {
+                modal
+                    .window
+                    .set_title(Some(&format!("Quick Look — {}", entry.display_name)));
+                modal.drawer.show(entry);
+                return glib::Propagation::Stop;
+            }
+            if matches!(key, gtk::gdk::Key::Left | gtk::gdk::Key::Up)
+                && let Some(prev_fn) = modal.on_prev.borrow().as_ref()
+                && let Some(entry) = prev_fn()
+            {
+                modal
+                    .window
+                    .set_title(Some(&format!("Quick Look — {}", entry.display_name)));
+                modal.drawer.show(entry);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+
+        this
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.is_open.get()
+    }
+
+    pub fn show(&self, entry: FileEntry, parent: &impl IsA<gtk::Window>) {
+        self.window.set_transient_for(Some(parent));
+        self.window
+            .set_title(Some(&format!("Quick Look — {}", entry.display_name)));
+        self.window.set_visible(true);
+        self.window.present();
+        self.drawer.show(entry);
+        self.is_open.set(true);
+    }
+
+    pub fn update_entry(&self, entry: FileEntry) {
+        if self.is_open.get() {
+            self.window
+                .set_title(Some(&format!("Quick Look — {}", entry.display_name)));
+            self.drawer.show(entry);
+        }
+    }
+
+    pub fn close(&self) {
+        self.window.set_visible(false);
+        self.drawer.close();
+        self.is_open.set(false);
+    }
+
+    pub fn toggle(&self, entry: Option<FileEntry>, parent: &impl IsA<gtk::Window>) {
+        if self.is_open() {
+            self.close();
+        } else if let Some(entry) = entry {
+            self.show(entry, parent);
+        }
+    }
+
+    pub fn set_navigation_handlers<N, P>(&self, next: N, prev: P)
+    where
+        N: Fn() -> Option<FileEntry> + 'static,
+        P: Fn() -> Option<FileEntry> + 'static,
+    {
+        self.on_next.replace(Some(Rc::new(next)));
+        self.on_prev.replace(Some(Rc::new(prev)));
     }
 }

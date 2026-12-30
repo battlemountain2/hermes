@@ -17,8 +17,8 @@ pub enum UndoEntry {
         new_name: String,
     },
     Move {
-        sources: Vec<Location>,
-        destination: Location,
+        /// `(original_source, actual_destination)` pairs for items that actually moved.
+        moved: Vec<(Location, Location)>,
     },
     Trash {
         entries: Vec<FileEntry>,
@@ -39,11 +39,11 @@ impl UndoEntry {
     pub fn description(&self) -> String {
         match self {
             Self::Rename { old_name, .. } => format!("Undo rename of {old_name}"),
-            Self::Move { sources, .. } => {
-                if sources.len() == 1 {
-                    format!("Undo move of {}", sources[0].display_name())
+            Self::Move { moved } => {
+                if moved.len() == 1 {
+                    format!("Undo move of {}", moved[0].0.display_name())
                 } else {
-                    format!("Undo move of {} items", sources.len())
+                    format!("Undo move of {} items", moved.len())
                 }
             }
             Self::Trash { entries, .. } => {
@@ -106,21 +106,26 @@ impl UndoHistory {
         self.entries.back().map(UndoEntry::description)
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "Used by undo tests and Wave 2 UI"))]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "Used by undo tests and Wave 2 UI"))]
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
-    pub fn undo(
+    pub fn undo_with(
         &mut self,
-        provider: &dyn crate::services::OperationProvider,
-        request_id: crate::services::OperationRequestId,
-        emit: std::rc::Rc<dyn Fn(crate::services::OperationEvent)>,
-    ) -> Option<crate::services::LoadHandle> {
+        f: impl FnOnce(UndoEntry) -> bool,
+    ) -> Option<String> {
         let entry = self.pop()?;
-        Some(provider.undo(request_id, entry, emit))
+        let desc = entry.description();
+        if f(entry) {
+            Some(desc)
+        } else {
+            None
+        }
     }
 }

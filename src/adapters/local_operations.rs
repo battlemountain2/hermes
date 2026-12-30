@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod tests;
 
+mod merge;
+mod progress;
 mod transfer;
 
 use std::{
@@ -20,6 +22,8 @@ use std::{
 };
 
 use gtk::{gio, glib, prelude::*};
+
+use crate::model::FileEntry;
 
 use crate::{
     model::Location,
@@ -59,9 +63,11 @@ fn copy_recursively(
             )
             .await?;
         if info.file_type() == gio::FileType::Directory {
-            target
-                .make_directory_future(glib::Priority::DEFAULT)
-                .await?;
+            if !target.query_exists(None::<&gio::Cancellable>) {
+                target
+                    .make_directory_future(glib::Priority::DEFAULT)
+                    .await?;
+            }
             let enumerator = source
                 .enumerate_children_future(
                     "standard::name",
@@ -171,9 +177,21 @@ impl OperationProvider for LocalOperationProvider {
                 .set_display_name_future(&request.new_name, glib::Priority::DEFAULT)
                 .await
             {
-                Ok(_) => emit(OperationEvent::Renamed {
-                    request_id: request.id,
-                }),
+                Ok(new_file) => {
+                    if let (Some(from), Some(to)) =
+                        (request.entry.location.native_path(), new_file.path())
+                    {
+                        let _ = crate::services::music_collections::Store::shared()
+                            .relocate(from.to_path_buf(), to.clone());
+                        let _ = crate::services::ratings::Store::shared()
+                            .relocate(from.to_path_buf(), to.clone());
+                        crate::services::FolderViewStore::shared()
+                            .relocate(&from.to_string_lossy(), &to.to_string_lossy());
+                    }
+                    emit(OperationEvent::Renamed {
+                        request_id: request.id,
+                    });
+                }
                 Err(error) => emit(OperationEvent::Failed {
                     request_id: request.id,
                     message: error.to_string(),
@@ -254,57 +272,115 @@ impl OperationProvider for LocalOperationProvider {
         let task = glib::MainContext::default().spawn_local(async move {
             let destination = gio_file(&request.destination);
             let total = request.sources.len();
+            let mut source_sizes = Vec::with_capacity(total);
+            let mut total_bytes = Some(0u64);
+            for loc in &request.sources {
+                match gio_file(loc).query_info_future(
+                    "standard::size,standard::type",
+                    gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                    glib::Priority::DEFAULT,
+                ).await {
+                    Ok(info) if info.file_type() == gio::FileType::Regular && info.has_attribute("standard::size") && info.size() >= 0 => {
+                        let size = info.size() as u64;
+                        source_sizes.push(Some(size));
+                        total_bytes = total_bytes.and_then(|total| total.checked_add(size));
+                    },
+                    _ => {
+                        source_sizes.push(None);
+                        total_bytes = None;
+                    },
+                }
+            }
+            let progress = Rc::new(progress::Progress::new(
+                request.id,
+                emit.clone(),
+                total,
+                total_bytes,
+            ));
+            progress.report();
+            let mut tree = merge::TransferTree::new(
+                request.id,
+                emit.clone(),
+                worker_cancellable.clone(),
+                request.move_sources,
+                progress.clone(),
+            );
             let mut errors = Vec::new();
             for (completed, location) in request.sources.iter().enumerate() {
                 let source = gio_file(location);
-                let Some(name) = source.basename() else {
+                let custom_name = request
+                    .target_names
+                    .get(completed)
+                    .and_then(|n| n.as_ref())
+                    .cloned();
+                if let Some(name) = &custom_name
+                    && let Err(message) = validate_basename(name)
+                {
+                    errors.push(message.to_owned());
+                    progress.invalidate_total();
+                    progress.finish_root(completed + 1);
+                    continue;
+                }
+                let name = custom_name.map(std::ffi::OsString::from)
+                    .or_else(|| source.basename().map(PathBuf::into_os_string));
+                let Some(name) = name else {
                     errors.push("A clipboard item has no file name".to_owned());
-                    emit(OperationEvent::TransferProgress {
-                        request_id: request.id,
-                        completed: completed + 1,
-                        total,
-                    });
+                    progress.invalidate_total();
+                    progress.finish_root(completed + 1);
                     continue;
                 };
                 let target = destination.child(&name);
                 if transfer_is_noop(&source, &destination, &target) {
-                    emit(OperationEvent::TransferProgress {
-                        request_id: request.id,
-                        completed: completed + 1,
-                        total,
-                    });
+                    progress.invalidate_total();
+                    progress.finish_root(completed + 1);
                     continue;
                 }
-                match transfer::transfer_item(
+                match tree.transfer(
                     source,
-                    target,
-                    request.move_sources,
+                    target.clone(),
                     request.overwrite_existing,
-                    worker_cancellable.clone(),
+                    0,
+                    source_sizes[completed],
                 )
                 .await
                 {
-                    Ok(()) => emit(OperationEvent::TransferItemCompleted {
-                        request_id: request.id,
-                        source: location.clone(),
-                        move_source: request.move_sources,
-                    }),
-                    Err(error) => errors.push(format!("{}: {error}", name.to_string_lossy())),
+                    Ok(outcome) if outcome.complete => {
+                        let actual_target = outcome
+                            .target
+                            .as_ref()
+                            .and_then(|file| file.path().map(Location::local))
+                            .or_else(|| target.path().map(Location::local));
+                        emit(OperationEvent::TransferItemCompleted {
+                            request_id: request.id,
+                            source: location.clone(),
+                            move_source: request.move_sources,
+                            target: actual_target,
+                        });
+                    }
+                    Ok(_) => {},
+                    Err(error) if error.matches(gio::IOErrorEnum::Cancelled) => {
+                        errors.push("Transfer cancelled; completed items were kept and remaining sources were retained".to_owned());
+                        break;
+                    },
+                    Err(error) => {
+                        progress.invalidate_total();
+                        errors.push(format!("{}: {error}", name.to_string_lossy()));
+                    },
                 }
-                emit(OperationEvent::TransferProgress {
-                    request_id: request.id,
-                    completed: completed + 1,
-                    total,
-                });
+                progress.finish_root(completed + 1);
             }
-            if errors.is_empty() {
+            if errors.is_empty() && tree.skipped == 0 {
                 emit(OperationEvent::Pasted {
                     request_id: request.id,
                 });
             } else {
                 emit(OperationEvent::TransferCompletedWithErrors {
                     request_id: request.id,
-                    message: operation_error_summary(&errors, "transferred"),
+                    message: if errors.is_empty() {
+                        format!("{} conflicts skipped; their sources and existing destinations were kept", tree.skipped)
+                    } else {
+                        operation_error_summary(&errors, "transferred")
+                    },
                 });
             }
         });
@@ -318,6 +394,7 @@ impl OperationProvider for LocalOperationProvider {
         let task = glib::MainContext::default().spawn_local(async move {
             let mut errors = Vec::new();
             let mut deleted_locations = Vec::new();
+            let mut trashed_originals = Vec::new();
             let total = request.entries.len();
             for (index, entry) in request.entries.iter().enumerate() {
                 let file = gio_file(&entry.location);
@@ -339,6 +416,9 @@ impl OperationProvider for LocalOperationProvider {
                     None
                 } else {
                     deleted_locations.push(entry.location.clone());
+                    if !request.permanent && entry.location.native_path().is_some() {
+                        trashed_originals.push(entry.clone());
+                    }
                     Some(entry.location.clone())
                 };
                 emit(OperationEvent::DeleteProgress {
@@ -347,6 +427,15 @@ impl OperationProvider for LocalOperationProvider {
                     total,
                     deleted_location,
                 });
+            }
+            if !trashed_originals.is_empty() {
+                let trashed_entries = resolve_trashed_entries(trashed_originals).await;
+                if !trashed_entries.is_empty() {
+                    emit(OperationEvent::Trashed {
+                        request_id: request.id,
+                        entries: trashed_entries,
+                    });
+                }
             }
             if errors.is_empty() {
                 emit(OperationEvent::Deleted {
@@ -381,8 +470,10 @@ impl OperationProvider for LocalOperationProvider {
                 {
                     Ok(info) => match info.attribute_byte_string("trash::orig-path") {
                         Some(original_path) => {
-                            let target =
-                                gio::File::for_path(std::path::Path::new(original_path.as_str()));
+                            let target_path = resolve_restore_target_path(std::path::Path::new(
+                                original_path.as_str(),
+                            ));
+                            let target = gio::File::for_path(&target_path);
                             let (restore, _progress) = source.move_future(
                                 &target,
                                 gio::FileCopyFlags::ALL_METADATA
@@ -628,4 +719,100 @@ fn run_archive_command(command: &mut Command, cancelled: &AtomicBool) -> Result<
             Err(error) => return Err(format!("Unable to monitor bsdtar: {error}")),
         }
     }
+}
+
+fn resolve_restore_target_path(original_path: &Path) -> PathBuf {
+    if !original_path.exists() && std::fs::symlink_metadata(original_path).is_err() {
+        return original_path.to_path_buf();
+    }
+    let Some(parent) = original_path.parent() else {
+        return original_path.to_path_buf();
+    };
+    let basename = original_path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("item"));
+    let safe = crate::services::naming::collision_safe_name_with_label(
+        &basename,
+        "restored",
+        &|candidate| {
+            let path = parent.join(candidate);
+            path.exists() || std::fs::symlink_metadata(&path).is_ok()
+        },
+    );
+    parent.join(safe)
+}
+
+async fn resolve_trashed_entries(originals: Vec<FileEntry>) -> Vec<FileEntry> {
+    use std::collections::HashMap;
+    // Key by raw OS-path string so non-matching trash entries are skipped
+    // without allocating PathBuf/String objects. Full enumeration is required
+    // because trash can contain multiple deleted copies of the same orig-path
+    // and we must select the newest deletion date.
+    let wanted: HashMap<String, FileEntry> = originals
+        .into_iter()
+        .filter_map(|entry| {
+            let path = entry.location.native_path()?.to_str()?.to_owned();
+            Some((path, entry))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let trash = gio::File::for_uri("trash:///");
+    let Ok(enumerator) = trash
+        .enumerate_children_future(
+            "standard::name,standard::display-name,standard::type,trash::orig-path,trash::deletion-date",
+            gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT,
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let mut best: HashMap<String, (String, FileEntry)> = HashMap::with_capacity(wanted.len());
+    loop {
+        let Ok(files) = enumerator
+            .next_files_future(256, glib::Priority::DEFAULT)
+            .await
+        else {
+            break;
+        };
+        if files.is_empty() {
+            break;
+        }
+        for info in files {
+            let Some(orig_raw) = info.attribute_byte_string("trash::orig-path") else {
+                continue;
+            };
+            let Some(template) = wanted.get(orig_raw.as_str()) else {
+                continue;
+            };
+            let deletion_date = info
+                .attribute_string("trash::deletion-date")
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let replace = best
+                .get(orig_raw.as_str())
+                .is_none_or(|(prev_date, _)| deletion_date >= *prev_date);
+            if replace {
+                let child = trash.child(info.name());
+                let entry = FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
+                    music_tags: template.music_tags.clone(),
+                    location: Location::uri(child.uri()),
+                    native_name: info.name().into_os_string(),
+                    display_name: info.display_name().to_string(),
+                    kind: template.kind,
+                    size: template.size.clone(),
+                    modified_unix_seconds: template.modified_unix_seconds.clone(),
+                    trash_info: Some(Box::new(crate::model::TrashInfo {
+                        original_path: orig_raw.to_string(),
+                        deletion_date: (!deletion_date.is_empty()).then_some(deletion_date.clone()),
+                    })),
+                }));
+                best.insert(orig_raw.to_string(), (deletion_date, entry));
+            }
+        }
+    }
+    best.into_values().map(|(_, entry)| entry).collect()
 }
