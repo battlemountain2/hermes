@@ -345,10 +345,16 @@ impl OperationProvider for LocalOperationProvider {
                 .await
                 {
                     Ok(outcome) if outcome.complete => {
+                        let actual_target = outcome
+                            .target
+                            .as_ref()
+                            .and_then(|file| file.path().map(Location::local))
+                            .or_else(|| target.path().map(Location::local));
                         emit(OperationEvent::TransferItemCompleted {
                             request_id: request.id,
                             source: location.clone(),
                             move_source: request.move_sources,
+                            target: actual_target,
                         });
                     }
                     Ok(_) => {},
@@ -739,10 +745,14 @@ fn resolve_restore_target_path(original_path: &Path) -> PathBuf {
 
 async fn resolve_trashed_entries(originals: Vec<FileEntry>) -> Vec<FileEntry> {
     use std::collections::HashMap;
-    let mut wanted: HashMap<PathBuf, FileEntry> = originals
+    // Key by raw OS-path string so non-matching trash entries are skipped
+    // without allocating PathBuf/String objects. Full enumeration is required
+    // because trash can contain multiple deleted copies of the same orig-path
+    // and we must select the newest deletion date.
+    let wanted: HashMap<String, FileEntry> = originals
         .into_iter()
         .filter_map(|entry| {
-            let path = entry.location.native_path()?.to_path_buf();
+            let path = entry.location.native_path()?.to_str()?.to_owned();
             Some((path, entry))
         })
         .collect();
@@ -760,7 +770,7 @@ async fn resolve_trashed_entries(originals: Vec<FileEntry>) -> Vec<FileEntry> {
     else {
         return Vec::new();
     };
-    let mut best: HashMap<PathBuf, (String, FileEntry)> = HashMap::new();
+    let mut best: HashMap<String, (String, FileEntry)> = HashMap::with_capacity(wanted.len());
     loop {
         let Ok(files) = enumerator
             .next_files_future(256, glib::Priority::DEFAULT)
@@ -775,8 +785,7 @@ async fn resolve_trashed_entries(originals: Vec<FileEntry>) -> Vec<FileEntry> {
             let Some(orig_raw) = info.attribute_byte_string("trash::orig-path") else {
                 continue;
             };
-            let orig_path = PathBuf::from(orig_raw.as_str());
-            let Some(template) = wanted.get(&orig_path) else {
+            let Some(template) = wanted.get(orig_raw.as_str()) else {
                 continue;
             };
             let deletion_date = info
@@ -784,7 +793,7 @@ async fn resolve_trashed_entries(originals: Vec<FileEntry>) -> Vec<FileEntry> {
                 .map(|s| s.to_string())
                 .unwrap_or_default();
             let replace = best
-                .get(&orig_path)
+                .get(orig_raw.as_str())
                 .is_none_or(|(prev_date, _)| deletion_date >= *prev_date);
             if replace {
                 let child = trash.child(info.name());
@@ -801,10 +810,9 @@ async fn resolve_trashed_entries(originals: Vec<FileEntry>) -> Vec<FileEntry> {
                         deletion_date: (!deletion_date.is_empty()).then_some(deletion_date.clone()),
                     })),
                 }));
-                best.insert(orig_path, (deletion_date, entry));
+                best.insert(orig_raw.to_string(), (deletion_date, entry));
             }
         }
     }
-    wanted.retain(|path, _| best.contains_key(path));
     best.into_values().map(|(_, entry)| entry).collect()
 }

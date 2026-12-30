@@ -225,24 +225,17 @@ enum FileAction {
     Properties,
 }
 
-#[expect(deprecated, reason = "Reuse the application's GTK app chooser")]
 fn open_with(anchor: &gtk::Widget, entry: &FileEntry) {
-    let Some(window) = anchor.root().and_downcast::<gtk::Window>() else {
-        return;
-    };
     let file = gio_file_for_location(&entry.location);
-    let dialog = app_chooser::dialog(&window, &file);
-    dialog.connect_response(move |dialog, response| {
-        if response == gtk::ResponseType::Accept
-            && let Some(app) = dialog.app_info()
-            && let Err(error) =
-                app.launch(std::slice::from_ref(&file), None::<&gio::AppLaunchContext>)
-        {
-            tracing::warn!(%error, "unable to launch selected application");
-        }
-        dialog.close();
-    });
-    dialog.present();
+    let content_type = gio::content_type_guess(entry.location.native_path(), None).0;
+    super::super::app_picker::present(
+        anchor,
+        &file,
+        content_type.as_str(),
+        Rc::new(|message| {
+            tracing::warn!(%message, "unable to open file with selected application");
+        }),
+    );
 }
 
 #[expect(

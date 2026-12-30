@@ -103,6 +103,21 @@ fn present_target(
     controller.set_preferences(initial_view.preferences);
     let preview = PreviewDrawer::new(Rc::new(LocalPreviewProvider));
     preview.set_image_context_menu_handler(browser.image_context_menu_handler());
+    // Optional third pane: when enabled the preview follows the selection
+    // (files and folders); when disabled nothing auto-opens it.
+    let preview_enabled = Rc::new(Cell::new(initial_view.preview_open));
+    let preview_toggle = gtk::ToggleButton::builder()
+        .active(initial_view.preview_open)
+        .tooltip_text("Preview pane · Ctrl+Shift+P")
+        .build();
+    preview_toggle.set_child(Some(&crate::assets::primary_icon(
+        crate::assets::icons::PANEL_RIGHT,
+        20,
+    )));
+    preview_toggle.add_css_class("header-action");
+    // Guards connect_toggled against programmatic sync (tab switch, Quick
+    // Look, drawer close) so only user toggles persist state.
+    let preview_syncing = Rc::new(Cell::new(false));
     let music_player = super::music::MusicPlayer::for_application(application);
     install_audio_playback_coordination(&window, &preview, music_player.controller());
     let activated_music = music_player.clone();
@@ -158,6 +173,9 @@ fn present_target(
         },
     );
     let preview_for_selection = preview.clone();
+    let preview_enabled_for_selection = preview_enabled.clone();
+    let preview_toggle_for_selection = preview_toggle.downgrade();
+    let preview_syncing_for_selection = preview_syncing.clone();
     let quick_look_for_selection = quick_look.clone();
     let weak_controller = Rc::downgrade(&controller);
     let observed_trails = trails.clone();
@@ -185,6 +203,12 @@ fn present_target(
             }
         }
         BrowserEvent::PreviewRequested { entry } => {
+            preview_enabled_for_selection.set(true);
+            if let Some(toggle) = preview_toggle_for_selection.upgrade() {
+                preview_syncing_for_selection.set(true);
+                toggle.set_active(true);
+                preview_syncing_for_selection.set(false);
+            }
             preview_for_selection.show(entry.clone());
             if quick_look_for_selection.is_open() {
                 quick_look_for_selection.update_entry(entry);
@@ -198,7 +222,9 @@ fn present_target(
                 .upgrade()
                 .and_then(|browser| browser.entry_at(depth, position))
             {
-                if preview_for_selection.is_open() {
+                if (preview_enabled_for_selection.get() || preview_for_selection.is_open())
+                    && !quick_look_for_selection.is_open()
+                {
                     preview_for_selection.show(entry.clone());
                 }
                 if quick_look_for_selection.is_open() {
@@ -211,6 +237,21 @@ fn present_target(
                 .upgrade()
                 .and_then(|browser| browser.entry_at(depth, focused))
             {
+                if (preview_enabled_for_selection.get() || preview_for_selection.is_open())
+                    && !quick_look_for_selection.is_open()
+                {
+                    preview_for_selection.show(entry.clone());
+                }
+                if quick_look_for_selection.is_open() {
+                    quick_look_for_selection.update_entry(entry);
+                }
+            }
+        }
+        BrowserEvent::EntriesReplaced { .. } | BrowserEvent::RenameCompleted => {
+            if let Some(entry) = weak_controller
+                .upgrade()
+                .and_then(|browser| browser.focused_entry())
+            {
                 if preview_for_selection.is_open() {
                     preview_for_selection.show(entry.clone());
                 }
@@ -222,6 +263,7 @@ fn present_target(
         _ => {}
     });
     let preview_for_selection_right = preview.clone();
+    let preview_enabled_for_selection_right = preview_enabled.clone();
     let quick_look_for_selection_right = quick_look.clone();
     let weak_controller_right = Rc::downgrade(&controller_right);
     controller_right.observe(move |event| match event {
@@ -239,7 +281,10 @@ fn present_target(
                 .upgrade()
                 .and_then(|browser| browser.entry_at(depth, position))
             {
-                if preview_for_selection_right.is_open() {
+                if (preview_enabled_for_selection_right.get()
+                    || preview_for_selection_right.is_open())
+                    && !quick_look_for_selection_right.is_open()
+                {
                     preview_for_selection_right.show(entry.clone());
                 }
                 if quick_look_for_selection_right.is_open() {
@@ -251,6 +296,22 @@ fn present_target(
             if let Some(entry) = weak_controller_right
                 .upgrade()
                 .and_then(|browser| browser.entry_at(depth, focused))
+            {
+                if (preview_enabled_for_selection_right.get()
+                    || preview_for_selection_right.is_open())
+                    && !quick_look_for_selection_right.is_open()
+                {
+                    preview_for_selection_right.show(entry.clone());
+                }
+                if quick_look_for_selection_right.is_open() {
+                    quick_look_for_selection_right.update_entry(entry);
+                }
+            }
+        }
+        BrowserEvent::EntriesReplaced { .. } | BrowserEvent::RenameCompleted => {
+            if let Some(entry) = weak_controller_right
+                .upgrade()
+                .and_then(|browser| browser.focused_entry())
             {
                 if preview_for_selection_right.is_open() {
                     preview_for_selection_right.show(entry.clone());
@@ -289,7 +350,7 @@ fn present_target(
     let captured_browser = browser.clone();
     let captured_controller = controller.clone();
     let captured_sidebar = sidebar_toggle.clone();
-    let captured_preview = preview.clone();
+    let captured_preview_enabled = preview_enabled.clone();
     let capture_view: Rc<dyn Fn() -> TrailViewState> = Rc::new(move || TrailViewState {
         browser_mode: trail_browser_mode(captured_browser.view_mode()),
         density: trail_browser_density(captured_browser.density()),
@@ -298,7 +359,7 @@ fn present_target(
             .and_then(|depth| captured_controller.column_preferences(depth))
             .unwrap_or_default(),
         sidebar_open: captured_sidebar.is_active(),
-        preview_open: captured_preview.is_open(),
+        preview_open: captured_preview_enabled.get(),
     });
     let mode_action = gio::SimpleAction::new_stateful(
         "view-mode",
@@ -336,12 +397,19 @@ fn present_target(
     let activated_browser = browser.clone();
     let activated_sidebar = sidebar_toggle.clone();
     let activated_preview = preview.clone();
+    let activated_preview_enabled = preview_enabled.clone();
+    let activated_preview_toggle = preview_toggle.clone();
+    let activated_preview_syncing = preview_syncing.clone();
     let file_workspace_toggle = music_toggle.clone();
     let activated_trails = trails.clone();
     let activated_view = capture_view.clone();
     let activate_tab: Rc<dyn Fn(Trail)> = Rc::new(move |trail| {
         file_workspace_toggle.set_active(false);
-        activated_preview.close();
+        activated_preview_enabled.set(trail.view.preview_open);
+        activated_preview_syncing.set(true);
+        activated_preview_toggle.set_active(trail.view.preview_open);
+        activated_preview_syncing.set(false);
+        activated_preview.close_silent();
         activated_browser.activate_tab(&trail);
         activated_sidebar.set_active(trail.view.sidebar_open);
         if let Err(error) = activated_trails.update_active_view(activated_view()) {
@@ -424,7 +492,7 @@ fn present_target(
         let mut total_items = 0;
         let mut total_bytes = 0;
         let mut selected_items = 0;
-        let mut selected_bytes = 0;
+        let mut selected_bytes: Option<u64> = None;
         if let Some(depth) = active_c.active_depth() {
             if let Some(entries) = active_c.column_entries(depth) {
                 total_items = entries.len();
@@ -436,14 +504,11 @@ fn present_target(
             }
             let selected = active_c.selected_entries();
             selected_items = selected.len();
-            for entry in selected {
-                if let crate::model::MetadataValue::Known(size) = entry.size {
-                    selected_bytes += size;
-                }
-            }
+            let (bytes, has_file_size) = selected_file_bytes(&selected);
+            selected_bytes = has_file_size.then_some(bytes);
         }
         status_for_active_pane.update_items(total_items, total_bytes);
-        status_for_active_pane.update_selection(selected_items, selected_bytes);
+        status_for_active_pane.update_selection_with_size(selected_items, selected_bytes);
         status_for_active_pane.update_view_mode(active_b.view_mode());
         status_for_active_pane.update_density(&active_b.density_label());
         if let Some(path) = active_c
@@ -622,7 +687,7 @@ fn present_target(
             let mut total_items = 0;
             let mut total_bytes = 0;
             let mut selected_items = 0;
-            let mut selected_bytes = 0;
+            let mut selected_bytes: Option<u64> = None;
 
             if let Some(depth) = context_controller.active_depth() {
                 if let Some(entries) = context_controller.column_entries(depth) {
@@ -635,14 +700,11 @@ fn present_target(
                 }
                 let selected = context_controller.selected_entries();
                 selected_items = selected.len();
-                for entry in selected {
-                    if let crate::model::MetadataValue::Known(size) = entry.size {
-                        selected_bytes += size;
-                    }
-                }
+                let (bytes, has_file_size) = selected_file_bytes(&selected);
+                selected_bytes = has_file_size.then_some(bytes);
             }
             context_status_bar.update_items(total_items, total_bytes);
-            context_status_bar.update_selection(selected_items, selected_bytes);
+            context_status_bar.update_selection_with_size(selected_items, selected_bytes);
 
             let mode = context_browser.view_mode();
             context_status_bar.update_view_mode(mode);
@@ -739,9 +801,54 @@ fn present_target(
     };
     let button_quick_look = open_quick_look.clone();
     quick_look_button.connect_clicked(move |_| button_quick_look());
+    // Preview pane toggle (optional third pane) + Ctrl+Shift+P.
+    let toggled_preview = preview.clone();
+    let toggled_enabled = preview_enabled.clone();
+    let toggled_split = split_view.clone();
+    let toggled_trails = trails.clone();
+    let toggled_capture = capture_view.clone();
+    let toggled_syncing = preview_syncing.clone();
+    preview_toggle.connect_toggled(move |toggle| {
+        if toggled_syncing.get() {
+            return;
+        }
+        toggled_enabled.set(toggle.is_active());
+        if toggle.is_active() {
+            if let Some(entry) = toggled_split.active_browser().browser().focused_entry() {
+                toggled_preview.show(entry);
+            }
+        } else {
+            toggled_preview.close();
+        }
+        if let Err(error) = toggled_trails.update_active_view(toggled_capture()) {
+            tracing::warn!(%error, "unable to save Trail preview state");
+        }
+    });
+    let preview_pane_action = gio::SimpleAction::new("preview-pane", None);
+    let action_toggle = preview_toggle.clone();
+    preview_pane_action.connect_activate(move |_, _| {
+        action_toggle.set_active(!action_toggle.is_active());
+    });
+    window.add_action(&preview_pane_action);
+    application.set_accels_for_action("win.preview-pane", &["<Control><Shift>p"]);
+    // Closing the drawer from its own header syncs the toggle back off.
+    let closed_enabled = preview_enabled.clone();
+    let closed_toggle = preview_toggle.clone();
+    let closed_syncing = preview_syncing.clone();
+    preview.set_close_handler(Rc::new(move || {
+        closed_enabled.set(false);
+        closed_syncing.set(true);
+        closed_toggle.set_active(false);
+        closed_syncing.set(false);
+    }));
     let quick_action = quick_look_button.clone();
-    music_toggle.connect_toggled(move |toggle| quick_action.set_visible(!toggle.is_active()));
+    let preview_toggle_for_music = preview_toggle.clone();
+    music_toggle.connect_toggled(move |toggle| {
+        quick_action.set_visible(!toggle.is_active());
+        preview_toggle_for_music.set_visible(!toggle.is_active());
+    });
     header_actions.append(&quick_look_button);
+    header_actions.append(&preview_toggle);
     header_actions.append(&search_button);
     header_actions.append(&tab_bar.new_button());
     header_actions.append(&appearance);
@@ -1259,6 +1366,7 @@ fn present_target(
         &window,
         &sidebar_toggle,
         &preview,
+        &preview_toggle,
         &quick_look,
         trails.clone(),
         capture_view,
@@ -1485,6 +1593,7 @@ fn install_keyboard_navigation(
     window: &gtk::ApplicationWindow,
     sidebar_toggle: &gtk::ToggleButton,
     preview: &PreviewDrawer,
+    preview_toggle: &gtk::ToggleButton,
     quick_look: &Rc<super::quick_look::QuickLookModal>,
     trails: Rc<Trails>,
     capture_view: Rc<dyn Fn() -> TrailViewState>,
@@ -1497,6 +1606,7 @@ fn install_keyboard_navigation(
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let sidebar_toggle = sidebar_toggle.clone();
     let preview = preview.clone();
+    let preview_toggle = preview_toggle.clone();
     let quick_look = quick_look.clone();
     let dialog_parent = window.clone();
     let split_view = split_view.clone();
@@ -1601,6 +1711,22 @@ fn install_keyboard_navigation(
         if view.rename_is_active() || view.new_folder_is_active() {
             return glib::Propagation::Proceed;
         }
+        if !control
+            && !alt
+            && !modifiers.contains(gtk::gdk::ModifierType::SUPER_MASK)
+            && !view.location_has_focus()
+            && !view.filter_has_focus()
+            && !gtk::prelude::RootExt::focus(&dialog_parent).is_some_and(|focused| {
+                focused.is::<gtk::Editable>()
+                    || focused.is::<gtk::Text>()
+                    || focused.is::<gtk::TextView>()
+                    || focused.is::<gtk::Entry>()
+            })
+            && let Some(ch) = key.to_unicode()
+            && view.type_to_jump(ch)
+        {
+            return glib::Propagation::Stop;
+        }
         if !alt
             && !shift
             && !modifiers.contains(gtk::gdk::ModifierType::SUPER_MASK)
@@ -1649,6 +1775,10 @@ fn install_keyboard_navigation(
                 return glib::Propagation::Stop;
             }
         }
+        if control && shift && !alt && matches!(key, gtk::gdk::Key::p | gtk::gdk::Key::P) {
+            preview_toggle.set_active(!preview_toggle.is_active());
+            return glib::Propagation::Stop;
+        }
         if control && !shift && !alt && matches!(key, gtk::gdk::Key::p | gtk::gdk::Key::P) {
             let entry = browser
                 .selected_entries()
@@ -1656,6 +1786,7 @@ fn install_keyboard_navigation(
                 .cloned()
                 .or_else(|| browser.focused_item().map(|(_, _, entry)| entry));
             preview.toggle(entry);
+            preview_toggle.set_active(preview.is_open());
             if let Err(error) = trails.update_active_view(capture_view()) {
                 tracing::warn!(%error, "unable to save Trail preview state");
             }
@@ -1774,21 +1905,21 @@ fn install_keyboard_navigation(
                 || key == gtk::gdk::Key::equal
                 || key == gtk::gdk::Key::KP_Add)
         {
-            view.step_density(1);
+            view.zoom_icons(1);
             if let Err(error) = trails.update_active_view(capture_view()) {
                 tracing::warn!(%error, "unable to save Trail density state");
             }
             return glib::Propagation::Stop;
         }
         if control && !alt && (key == gtk::gdk::Key::minus || key == gtk::gdk::Key::KP_Subtract) {
-            view.step_density(-1);
+            view.zoom_icons(-1);
             if let Err(error) = trails.update_active_view(capture_view()) {
                 tracing::warn!(%error, "unable to save Trail density state");
             }
             return glib::Propagation::Stop;
         }
         if control && !alt && (key == gtk::gdk::Key::_0 || key == gtk::gdk::Key::KP_0) {
-            view.reset_density();
+            view.reset_icon_zoom();
             if let Err(error) = trails.update_active_view(capture_view()) {
                 tracing::warn!(%error, "unable to save Trail density state");
             }
@@ -2339,7 +2470,7 @@ impl SidebarState {
             zone.add_css_class("sidebar-pin-drop-zone");
             zone.set_size_request(-1, 56);
             zone.append(&crate::assets::primary_icon(crate::assets::icons::PIN, 14));
-            let label = gtk::Label::new(Some("Drop folders here to pin"));
+            let label = gtk::Label::new(Some("Drop folders here to add to Favorites"));
             label.set_xalign(0.0);
             label.set_wrap(true);
             zone.append(&label);
@@ -2347,7 +2478,7 @@ impl SidebarState {
             zone.add_css_class("sidebar-pin-insertion-zone");
             zone.set_size_request(-1, 10);
         }
-        zone.set_tooltip_text(Some("Drop folders here to add or arrange pins"));
+        zone.set_tooltip_text(Some("Drop folders here to add or arrange Favorites"));
         let drop = gtk::DropTarget::new(
             gtk::gdk::FileList::static_type(),
             gtk::gdk::DragAction::COPY,
@@ -2697,10 +2828,6 @@ impl SidebarState {
         self.widget.append(&heading);
     }
 
-    #[expect(
-        deprecated,
-        reason = "GTK 4.10 dialog replacement is unavailable in the supported runtime"
-    )]
     fn append_volume(&self, volume: gio::Volume) {
         let name = volume.name().to_string();
         let row = sidebar_button(crate::assets::icons::HARD_DRIVE, &name);
@@ -2713,44 +2840,7 @@ impl SidebarState {
                 .unwrap_or_else(|| Location::uri(root.uri()));
             self.install_file_drop_target(&row, location.clone());
             self.place_rows.borrow_mut().push((location, row.clone()));
-
-            // Fetch free space asynchronously without blocking the sidebar rebuild.
-            let weak_row = row.downgrade();
-            let drive_name = name.clone();
-            glib::MainContext::default().spawn_local(async move {
-                let info = root
-                    .query_filesystem_info_future(
-                        "filesystem::free,filesystem::size",
-                        glib::Priority::LOW,
-                    )
-                    .await;
-                if let Ok(info) = info
-                    && let Some(row) = weak_row.upgrade()
-                {
-                    let free = info.attribute_uint64("filesystem::free");
-                    let size = info.attribute_uint64("filesystem::size");
-                    if size > 0 {
-                        let free_text = format!("{} free", super::formatting::format_size(free));
-                        let tip = format!("{drive_name} · {free_text}");
-                        row.set_tooltip_text(Some(&tip));
-                        if let Some(content) = row.child().and_downcast::<gtk::Box>() {
-                            let badge = gtk::Label::new(Some(&super::formatting::format_size(free)));
-                            badge.add_css_class("sidebar-drive-space");
-                            badge.set_halign(gtk::Align::End);
-                            badge.set_valign(gtk::Align::Center);
-                            // Insert before any eject button so eject stays rightmost.
-                            if let Some(last) = content.last_child()
-                                && last.has_css_class("sidebar-eject-btn")
-                            {
-                                let prev = last.prev_sibling();
-                                content.insert_child_after(&badge, prev.as_ref());
-                            } else {
-                                content.append(&badge);
-                            }
-                        }
-                    }
-                }
-            });
+            attach_drive_space_badge(&row, root, name.clone());
         } else {
             row.add_css_class("drive-unmounted");
             row.set_tooltip_text(Some(&format!("{name} (not mounted — click to mount)")));
@@ -2768,7 +2858,6 @@ impl SidebarState {
                 navigate_to_gio_file(&browser, &mount.root());
                 return;
             }
-
             let window = button.root().and_downcast::<gtk::Window>();
             let operation = gtk::MountOperation::new(window.as_ref());
             let volume = click_volume.clone();
@@ -2803,209 +2892,55 @@ impl SidebarState {
             .as_ref()
             .is_some_and(|mount| mount.can_unmount());
         if can_eject || can_unmount {
-            if let Some(content) = row.child().and_downcast::<gtk::Box>() {
-                let eject_btn = gtk::Button::builder()
-                    .has_frame(false)
-                    .valign(gtk::Align::Center)
-                    .halign(gtk::Align::End)
-                    .tooltip_text(if can_eject {
-                        "Eject drive"
-                    } else {
-                        "Unmount drive"
-                    })
-                    .build();
-                eject_btn.set_cursor_from_name(Some("pointer"));
-                eject_btn.add_css_class("sidebar-eject-btn");
-                let eject_icon = crate::assets::primary_icon(crate::assets::icons::EJECT, 14);
-                eject_btn.set_child(Some(&eject_icon));
-                content.append(&eject_btn);
-
-                let volume_action = volume.clone();
-                let eject_row = row.clone();
-                let btn_weak = eject_btn.downgrade();
-                eject_btn.connect_clicked(move |_| {
-                    let Some(btn) = btn_weak.upgrade() else {
-                        return;
-                    };
-                    btn.set_sensitive(false);
-                    btn.add_css_class("busy");
-                    let Some(window) = eject_row.root().and_downcast::<gtk::Window>() else {
-                        return;
-                    };
-                    let volume = volume_action.clone();
-                    let btn_for_done = btn.clone();
-                    let window_for_err = window.clone();
-                    glib::MainContext::default().spawn_local(async move {
-                        let result = if can_eject {
-                            if volume.can_eject() {
-                                volume
-                                    .eject_with_operation_future(
-                                        gio::MountUnmountFlags::NONE,
-                                        None::<&gio::MountOperation>,
-                                    )
-                                    .await
-                            } else if let Some(mount) = volume.get_mount() {
-                                mount
-                                    .eject_with_operation_future(
-                                        gio::MountUnmountFlags::NONE,
-                                        None::<&gio::MountOperation>,
-                                    )
-                                    .await
-                            } else {
-                                btn_for_done.remove_css_class("busy");
-                                btn_for_done.set_sensitive(true);
-                                return;
-                            }
-                        } else if let Some(mount) = volume.get_mount() {
-                            mount
-                                .unmount_with_operation_future(
-                                    gio::MountUnmountFlags::NONE,
-                                    None::<&gio::MountOperation>,
-                                )
-                                .await
-                        } else {
-                            btn_for_done.remove_css_class("busy");
-                            btn_for_done.set_sensitive(true);
-                            return;
-                        };
-                        btn_for_done.remove_css_class("busy");
-                        btn_for_done.set_sensitive(true);
-                        if let Err(error) = result {
-                            let error_dialog = gtk::AlertDialog::builder()
-                                .modal(true)
-                                .message("Unable to disconnect drive")
-                                .detail(error.to_string())
-                                .build();
-                            error_dialog.show(Some(&window_for_err));
-                        }
-                    });
-                });
-            }
-
-            let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            menu.add_css_class("folder-context-menu");
-            let action_name = if can_eject { "Eject…" } else { "Unmount…" };
-            let action =
-                sidebar_context_option(crate::assets::icons::HARD_DRIVE, action_name, true);
+            let volume_for_btn = volume.clone();
+            attach_drive_eject_button(
+                &row,
+                if can_eject {
+                    "Eject drive"
+                } else {
+                    "Unmount drive"
+                },
+                move |window, btn| {
+                    disconnect_volume(volume_for_btn.clone(), can_eject, window, Some(btn));
+                },
+            );
+            let (menu, popover) = build_sidebar_context_popover(&row);
+            let action = sidebar_context_option(
+                crate::assets::icons::HARD_DRIVE,
+                if can_eject { "Eject…" } else { "Unmount…" },
+                true,
+            );
             menu.append(&action);
-            let popover = gtk::Popover::builder()
-                .child(&menu)
-                .autohide(true)
-                .has_arrow(false)
-                .build();
-            popover.add_css_class("folder-context-popover");
-            popover.set_parent(&row);
             let weak_popover = popover.downgrade();
-            let volume_action = volume.clone();
-            let row_action = row.clone();
+            let volume_for_menu = volume.clone();
+            let row_for_menu = row.clone();
             action.connect_clicked(move |_| {
                 if let Some(popover) = weak_popover.upgrade() {
                     popover.popdown();
                 }
-                let Some(window) = row_action.root().and_downcast::<gtk::Window>() else {
+                let Some(window) = row_for_menu.root().and_downcast::<gtk::Window>() else {
                     return;
                 };
-                let title = if can_eject {
-                    "Eject drive?"
-                } else {
-                    "Unmount drive?"
-                };
-                let dialog = gtk::Dialog::builder()
-                    .transient_for(&window)
-                    .modal(true)
-                    .title(title)
-                    .build();
-                dialog.add_css_class("drive-confirm-dialog");
-                let content = dialog.content_area();
-                content.add_css_class("drive-confirm-content");
-                let message = gtk::Label::new(Some(&format!(
-                    "{} will be disconnected from Hermes.",
-                    volume_action.name()
-                )));
-                message.set_wrap(true);
-                message.set_xalign(0.0);
-                content.append(&message);
-                dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-                let confirm = dialog.add_button(
+                let volume = volume_for_menu.clone();
+                let display_name = volume.name().to_string();
+                show_drive_disconnect_dialog(
+                    &window,
+                    if can_eject {
+                        "Eject drive?"
+                    } else {
+                        "Unmount drive?"
+                    },
+                    &display_name,
                     if can_eject { "Eject" } else { "Unmount" },
-                    gtk::ResponseType::Accept,
+                    "Unable to disconnect drive",
+                    move |dialog_window| disconnect_volume(volume, can_eject, dialog_window, None),
                 );
-                confirm.add_css_class("suggested-action");
-                let volume = volume_action.clone();
-                let dialog_window = window.clone();
-                dialog.connect_response(move |dialog, response| {
-                    if response != gtk::ResponseType::Accept {
-                        dialog.close();
-                        return;
-                    }
-                    dialog.close();
-                    let volume = volume.clone();
-                    let dialog_window = dialog_window.clone();
-                    glib::MainContext::default().spawn_local(async move {
-                        let result = if can_eject {
-                            if volume.can_eject() {
-                                volume
-                                    .eject_with_operation_future(
-                                        gio::MountUnmountFlags::NONE,
-                                        None::<&gio::MountOperation>,
-                                    )
-                                    .await
-                            } else if let Some(mount) = volume.get_mount() {
-                                mount
-                                    .eject_with_operation_future(
-                                        gio::MountUnmountFlags::NONE,
-                                        None::<&gio::MountOperation>,
-                                    )
-                                    .await
-                            } else {
-                                return;
-                            }
-                        } else if let Some(mount) = volume.get_mount() {
-                            mount
-                                .unmount_with_operation_future(
-                                    gio::MountUnmountFlags::NONE,
-                                    None::<&gio::MountOperation>,
-                                )
-                                .await
-                        } else {
-                            return;
-                        };
-                        if let Err(error) = result {
-                            let error_dialog = gtk::AlertDialog::builder()
-                                .modal(true)
-                                .message("Unable to disconnect drive")
-                                .detail(error.to_string())
-                                .build();
-                            error_dialog.show(Some(&dialog_window));
-                        }
-                    });
-                });
-                dialog.present();
             });
-            let context = gtk::GestureClick::new();
-            context.set_button(3);
-            let weak_popover = popover.downgrade();
-            context.connect_pressed(move |gesture, _, x, y| {
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                if let Some(popover) = weak_popover.upgrade() {
-                    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
-                        x.round() as i32,
-                        y.round() as i32,
-                        1,
-                        1,
-                    )));
-                    popover.popup();
-                }
-            });
-            row.add_controller(context);
+            attach_sidebar_context_trigger(&row, &popover);
         }
         self.widget.append(&row);
     }
 
-    #[expect(
-        deprecated,
-        reason = "GTK 4.10 dialog replacement is unavailable in the supported runtime"
-    )]
     fn append_standalone_mount(&self, mount: gio::Mount) {
         let name = mount.name().to_string();
         let root = mount.root();
@@ -3019,48 +2954,12 @@ impl SidebarState {
         self.place_rows
             .borrow_mut()
             .push((location.clone(), row.clone()));
-
-        let weak_row = row.downgrade();
-        let drive_name = name.clone();
-        let root_for_info = root.clone();
-        glib::MainContext::default().spawn_local(async move {
-            let info = root_for_info
-                .query_filesystem_info_future(
-                    "filesystem::free,filesystem::size",
-                    glib::Priority::LOW,
-                )
-                .await;
-            if let Ok(info) = info
-                && let Some(row) = weak_row.upgrade()
-            {
-                let free = info.attribute_uint64("filesystem::free");
-                let size = info.attribute_uint64("filesystem::size");
-                if size > 0 {
-                    let free_text = format!("{} free", super::formatting::format_size(free));
-                    row.set_tooltip_text(Some(&format!("{drive_name} · {free_text}")));
-                    if let Some(content) = row.child().and_downcast::<gtk::Box>() {
-                        let badge =
-                            gtk::Label::new(Some(&super::formatting::format_size(free)));
-                        badge.add_css_class("sidebar-drive-space");
-                        badge.set_halign(gtk::Align::End);
-                        badge.set_valign(gtk::Align::Center);
-                        if let Some(last) = content.last_child()
-                            && last.has_css_class("sidebar-eject-btn")
-                        {
-                            let prev = last.prev_sibling();
-                            content.insert_child_after(&badge, prev.as_ref());
-                        } else {
-                            content.append(&badge);
-                        }
-                    }
-                }
-            }
-        });
+        attach_drive_space_badge(&row, root.clone(), name.clone());
 
         let weak_browser = Rc::downgrade(&self.browser);
         let sidebar = self.widget.clone();
         let selected_row = row.clone();
-        let click_root = root.clone();
+        let click_root = root;
         row.connect_clicked(move |_| {
             select_sidebar_row(&sidebar, &selected_row);
             if let Some(browser) = weak_browser.upgrade() {
@@ -3071,187 +2970,62 @@ impl SidebarState {
         let can_eject = mount.can_eject();
         let can_unmount = mount.can_unmount();
         if can_eject || can_unmount {
-            if let Some(content) = row.child().and_downcast::<gtk::Box>() {
-                let eject_btn = gtk::Button::builder()
-                    .has_frame(false)
-                    .valign(gtk::Align::Center)
-                    .halign(gtk::Align::End)
-                    .tooltip_text(if can_eject {
-                        "Eject mount"
-                    } else {
-                        "Unmount"
-                    })
-                    .build();
-                eject_btn.set_cursor_from_name(Some("pointer"));
-                eject_btn.add_css_class("sidebar-eject-btn");
-                let eject_icon = crate::assets::primary_icon(crate::assets::icons::EJECT, 14);
-                eject_btn.set_child(Some(&eject_icon));
-                content.append(&eject_btn);
-
-                let mount_action = mount.clone();
-                let eject_row = row.clone();
-                let btn_weak = eject_btn.downgrade();
-                eject_btn.connect_clicked(move |_| {
-                    let Some(btn) = btn_weak.upgrade() else {
-                        return;
-                    };
-                    btn.set_sensitive(false);
-                    btn.add_css_class("busy");
-                    let Some(window) = eject_row.root().and_downcast::<gtk::Window>() else {
-                        return;
-                    };
-                    let mount = mount_action.clone();
-                    let btn_for_done = btn.clone();
-                    glib::MainContext::default().spawn_local(async move {
-                        let result = if can_eject {
-                            mount
-                                .eject_with_operation_future(
-                                    gio::MountUnmountFlags::NONE,
-                                    None::<&gio::MountOperation>,
-                                )
-                                .await
-                        } else {
-                            mount
-                                .unmount_with_operation_future(
-                                    gio::MountUnmountFlags::NONE,
-                                    None::<&gio::MountOperation>,
-                                )
-                                .await
-                        };
-                        btn_for_done.remove_css_class("busy");
-                        btn_for_done.set_sensitive(true);
-                        if let Err(error) = result {
-                            let error_dialog = gtk::AlertDialog::builder()
-                                .modal(true)
-                                .message("Unable to disconnect mount")
-                                .detail(error.to_string())
-                                .build();
-                            error_dialog.show(Some(&window));
-                        }
-                    });
-                });
-            }
+            let mount_for_btn = mount.clone();
+            attach_drive_eject_button(
+                &row,
+                if can_eject { "Eject mount" } else { "Unmount" },
+                move |window, btn| {
+                    disconnect_mount(mount_for_btn.clone(), can_eject, window, Some(btn));
+                },
+            );
         }
 
-        let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        menu.add_css_class("folder-context-menu");
-        let popover = gtk::Popover::builder()
-            .child(&menu)
-            .autohide(true)
-            .has_arrow(false)
-            .build();
-        popover.add_css_class("folder-context-popover");
-        popover.set_parent(&row);
-
+        let (menu, popover) = build_sidebar_context_popover(&row);
         if can_eject || can_unmount {
-            let action_name = if can_eject { "Eject…" } else { "Unmount…" };
-            let action =
-                sidebar_context_option(crate::assets::icons::HARD_DRIVE, action_name, true);
+            let action = sidebar_context_option(
+                crate::assets::icons::HARD_DRIVE,
+                if can_eject { "Eject…" } else { "Unmount…" },
+                true,
+            );
             menu.append(&action);
             let weak_popover = popover.downgrade();
-            let mount_action = mount.clone();
-            let row_action = row.clone();
+            let mount_for_menu = mount.clone();
+            let row_for_menu = row.clone();
             action.connect_clicked(move |_| {
                 if let Some(popover) = weak_popover.upgrade() {
                     popover.popdown();
                 }
-                let Some(window) = row_action.root().and_downcast::<gtk::Window>() else {
+                let Some(window) = row_for_menu.root().and_downcast::<gtk::Window>() else {
                     return;
                 };
-                let title = if can_eject {
-                    "Eject mount?"
-                } else {
-                    "Unmount?"
-                };
-                let dialog = gtk::Dialog::builder()
-                    .transient_for(&window)
-                    .modal(true)
-                    .title(title)
-                    .build();
-                dialog.add_css_class("drive-confirm-dialog");
-                let content = dialog.content_area();
-                content.add_css_class("drive-confirm-content");
-                let message = gtk::Label::new(Some(&format!(
-                    "{} will be disconnected from Hermes.",
-                    mount_action.name()
-                )));
-                message.set_wrap(true);
-                message.set_xalign(0.0);
-                content.append(&message);
-                dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-                let confirm = dialog.add_button(
+                let mount = mount_for_menu.clone();
+                let display_name = mount.name().to_string();
+                show_drive_disconnect_dialog(
+                    &window,
+                    if can_eject {
+                        "Eject mount?"
+                    } else {
+                        "Unmount?"
+                    },
+                    &display_name,
                     if can_eject { "Eject" } else { "Unmount" },
-                    gtk::ResponseType::Accept,
+                    "Unable to disconnect mount",
+                    move |dialog_window| disconnect_mount(mount, can_eject, dialog_window, None),
                 );
-                confirm.add_css_class("suggested-action");
-                let mount = mount_action.clone();
-                let dialog_window = window.clone();
-                dialog.connect_response(move |dialog, response| {
-                    if response != gtk::ResponseType::Accept {
-                        dialog.close();
-                        return;
-                    }
-                    dialog.close();
-                    let mount = mount.clone();
-                    let dialog_window = dialog_window.clone();
-                    glib::MainContext::default().spawn_local(async move {
-                        let result = if can_eject {
-                            mount
-                                .eject_with_operation_future(
-                                    gio::MountUnmountFlags::NONE,
-                                    None::<&gio::MountOperation>,
-                                )
-                                .await
-                        } else {
-                            mount
-                                .unmount_with_operation_future(
-                                    gio::MountUnmountFlags::NONE,
-                                    None::<&gio::MountOperation>,
-                                )
-                                .await
-                        };
-                        if let Err(error) = result {
-                            let error_dialog = gtk::AlertDialog::builder()
-                                .modal(true)
-                                .message("Unable to disconnect mount")
-                                .detail(error.to_string())
-                                .build();
-                            error_dialog.show(Some(&dialog_window));
-                        }
-                    });
-                });
-                dialog.present();
             });
         }
-
         let properties = sidebar_context_option(crate::assets::icons::INFO, "Properties", true);
         menu.append(&properties);
         let weak_popover_props = popover.downgrade();
         let properties_view = self.view.clone();
-        let props_location = location.clone();
+        let props_location = location;
         properties.connect_clicked(move |_| {
             if let Some(popover) = weak_popover_props.upgrade() {
                 popover.popdown();
             }
             properties_view.show_location_properties(&props_location);
         });
-
-        let context = gtk::GestureClick::new();
-        context.set_button(3);
-        let weak_popover = popover.downgrade();
-        context.connect_pressed(move |gesture, _, x, y| {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            if let Some(popover) = weak_popover.upgrade() {
-                popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
-                    x.round() as i32,
-                    y.round() as i32,
-                    1,
-                    1,
-                )));
-                popover.popup();
-            }
-        });
-        row.add_controller(context);
+        attach_sidebar_context_trigger(&row, &popover);
         self.widget.append(&row);
     }
 
@@ -3262,7 +3036,7 @@ impl SidebarState {
         self.install_reorder_controllers(&row, &favorite_key(&location));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
         menu.add_css_class("folder-context-menu");
-        let unpin = sidebar_context_option(crate::assets::icons::PIN, "Unpin", false);
+        let unpin = sidebar_context_option(crate::assets::icons::PIN, "Remove from Favorites", false);
         let properties = sidebar_context_option(crate::assets::icons::INFO, "Properties", false);
         menu.append(&unpin);
         menu.append(&properties);
@@ -3319,7 +3093,7 @@ impl SidebarState {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
         menu.add_css_class("folder-context-menu");
 
-        let pin = sidebar_context_option(crate::assets::icons::PIN, "Pin to sidebar", false);
+        let pin = sidebar_context_option(crate::assets::icons::PIN, "Add to Favorites", false);
         let remove = sidebar_context_option(crate::assets::icons::X, "Remove from recent", false);
         let clear = sidebar_context_option(crate::assets::icons::TRASH, "Clear all recent", true);
         clear.add_css_class("danger");
@@ -3822,6 +3596,253 @@ fn favorite_key(location: &Location) -> String {
         .map(gio::File::for_path)
         .unwrap_or_else(|| gio::File::for_uri(location.uri_value().unwrap_or_default()));
     format!("hermes-pin:{}", file.uri())
+}
+
+fn selected_file_bytes(entries: &[crate::model::FileEntry]) -> (u64, bool) {
+    let mut bytes = 0_u64;
+    let mut has_file_size = false;
+    for entry in entries {
+        if !entry.is_directory()
+            && let crate::model::MetadataValue::Known(size) = entry.size
+        {
+            bytes += size;
+            has_file_size = true;
+        }
+    }
+    (bytes, has_file_size)
+}
+
+fn attach_drive_space_badge(row: &gtk::Button, root: gio::File, drive_name: String) {
+    let weak_row = row.downgrade();
+    glib::MainContext::default().spawn_local(async move {
+        let info = root
+            .query_filesystem_info_future(
+                "filesystem::free,filesystem::size",
+                glib::Priority::LOW,
+            )
+            .await;
+        if let Ok(info) = info
+            && let Some(row) = weak_row.upgrade()
+        {
+            let free = info.attribute_uint64("filesystem::free");
+            let size = info.attribute_uint64("filesystem::size");
+            if size > 0 {
+                let free_text = format!("{} free", super::formatting::format_size(free));
+                row.set_tooltip_text(Some(&format!("{drive_name} · {free_text}")));
+                if let Some(content) = row.child().and_downcast::<gtk::Box>() {
+                    let badge = gtk::Label::new(Some(&super::formatting::format_size(free)));
+                    badge.add_css_class("sidebar-drive-space");
+                    badge.set_halign(gtk::Align::End);
+                    badge.set_valign(gtk::Align::Center);
+                    // Insert before any eject button so eject stays rightmost.
+                    if let Some(last) = content.last_child()
+                        && last.has_css_class("sidebar-eject-btn")
+                    {
+                        let prev = last.prev_sibling();
+                        content.insert_child_after(&badge, prev.as_ref());
+                    } else {
+                        content.append(&badge);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn attach_drive_eject_button(
+    row: &gtk::Button,
+    tooltip: &str,
+    on_disconnect: impl Fn(gtk::Window, gtk::Button) + 'static,
+) {
+    let Some(content) = row.child().and_downcast::<gtk::Box>() else {
+        return;
+    };
+    let eject_btn = gtk::Button::builder()
+        .has_frame(false)
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::End)
+        .tooltip_text(tooltip)
+        .build();
+    eject_btn.set_cursor_from_name(Some("pointer"));
+    eject_btn.add_css_class("sidebar-eject-btn");
+    eject_btn.set_child(Some(&crate::assets::primary_icon(
+        crate::assets::icons::EJECT,
+        14,
+    )));
+    content.append(&eject_btn);
+
+    let eject_row = row.clone();
+    let btn_weak = eject_btn.downgrade();
+    eject_btn.connect_clicked(move |_| {
+        let Some(btn) = btn_weak.upgrade() else {
+            return;
+        };
+        let Some(window) = eject_row.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        btn.set_sensitive(false);
+        btn.add_css_class("busy");
+        on_disconnect(window, btn);
+    });
+}
+
+fn build_sidebar_context_popover(row: &gtk::Button) -> (gtk::Box, gtk::Popover) {
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    menu.add_css_class("folder-context-menu");
+    let popover = gtk::Popover::builder()
+        .child(&menu)
+        .autohide(true)
+        .has_arrow(false)
+        .build();
+    popover.add_css_class("folder-context-popover");
+    popover.set_parent(row);
+    (menu, popover)
+}
+
+fn attach_sidebar_context_trigger(row: &gtk::Button, popover: &gtk::Popover) {
+    let context = gtk::GestureClick::new();
+    context.set_button(3);
+    let weak_popover = popover.downgrade();
+    context.connect_pressed(move |gesture, _, x, y| {
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        if let Some(popover) = weak_popover.upgrade() {
+            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+                x.round() as i32,
+                y.round() as i32,
+                1,
+                1,
+            )));
+            popover.popup();
+        }
+    });
+    row.add_controller(context);
+}
+
+#[expect(
+    deprecated,
+    reason = "GTK 4.10 dialog replacement is unavailable in the supported runtime"
+)]
+fn show_drive_disconnect_dialog(
+    window: &gtk::Window,
+    title: &str,
+    display_name: &str,
+    action_label: &str,
+    _error_title: &str,
+    disconnect: impl FnOnce(gtk::Window) + 'static,
+) {
+    let dialog = gtk::Dialog::builder()
+        .transient_for(window)
+        .modal(true)
+        .title(title)
+        .build();
+    dialog.add_css_class("drive-confirm-dialog");
+    let content = dialog.content_area();
+    content.add_css_class("drive-confirm-content");
+    let message = gtk::Label::new(Some(&format!(
+        "{display_name} will be disconnected from Hermes."
+    )));
+    message.set_wrap(true);
+    message.set_xalign(0.0);
+    content.append(&message);
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    let confirm = dialog.add_button(action_label, gtk::ResponseType::Accept);
+    confirm.add_css_class("suggested-action");
+    let dialog_window = window.clone();
+    let disconnect = RefCell::new(Some(disconnect));
+    dialog.connect_response(move |dialog, response| {
+        dialog.close();
+        if response == gtk::ResponseType::Accept
+            && let Some(disconnect) = disconnect.borrow_mut().take()
+        {
+            disconnect(dialog_window.clone());
+        }
+    });
+    dialog.present();
+}
+
+fn finish_drive_disconnect(
+    window: &gtk::Window,
+    button: Option<&gtk::Button>,
+    error_title: &str,
+    result: Result<(), glib::Error>,
+) {
+    if let Some(btn) = button {
+        btn.remove_css_class("busy");
+        btn.set_sensitive(true);
+    }
+    if let Err(error) = result {
+        let error_dialog = gtk::AlertDialog::builder()
+            .modal(true)
+            .message(error_title)
+            .detail(error.to_string())
+            .build();
+        error_dialog.show(Some(window));
+    }
+}
+
+fn disconnect_volume(
+    volume: gio::Volume,
+    can_eject: bool,
+    window: gtk::Window,
+    button: Option<gtk::Button>,
+) {
+    glib::MainContext::default().spawn_local(async move {
+        let result = if can_eject {
+            if volume.can_eject() {
+                volume
+                    .eject_with_operation_future(
+                        gio::MountUnmountFlags::NONE,
+                        None::<&gio::MountOperation>,
+                    )
+                    .await
+            } else if let Some(mount) = volume.get_mount() {
+                mount
+                    .eject_with_operation_future(
+                        gio::MountUnmountFlags::NONE,
+                        None::<&gio::MountOperation>,
+                    )
+                    .await
+            } else {
+                Ok(())
+            }
+        } else if let Some(mount) = volume.get_mount() {
+            mount
+                .unmount_with_operation_future(
+                    gio::MountUnmountFlags::NONE,
+                    None::<&gio::MountOperation>,
+                )
+                .await
+        } else {
+            Ok(())
+        };
+        finish_drive_disconnect(&window, button.as_ref(), "Unable to disconnect drive", result);
+    });
+}
+
+fn disconnect_mount(
+    mount: gio::Mount,
+    can_eject: bool,
+    window: gtk::Window,
+    button: Option<gtk::Button>,
+) {
+    glib::MainContext::default().spawn_local(async move {
+        let result = if can_eject {
+            mount
+                .eject_with_operation_future(
+                    gio::MountUnmountFlags::NONE,
+                    None::<&gio::MountOperation>,
+                )
+                .await
+        } else {
+            mount
+                .unmount_with_operation_future(
+                    gio::MountUnmountFlags::NONE,
+                    None::<&gio::MountOperation>,
+                )
+                .await
+        };
+        finish_drive_disconnect(&window, button.as_ref(), "Unable to disconnect mount", result);
+    });
 }
 
 fn load_place_order() -> Vec<String> {

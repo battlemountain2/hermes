@@ -658,3 +658,99 @@ window.batch-rename-dialog checkbutton > check:checked {
   color: @matcha_danger;
   font-size: 12px;
 }
+
+/* Open With app picker dialog */
+window.hermes-app-picker {
+  background: @matcha_bg;
+  color: @matcha_text;
+  border: 1px solid alpha(@matcha_border, 0.72);
+}
+window.hermes-app-picker .app-picker-content {
+  padding: 16px 18px 12px 18px;
+}
+window.hermes-app-picker .app-picker-title {
+  color: @matcha_text;
+  font-size: 1.05em;
+  font-weight: 700;
+}
+window.hermes-app-picker .app-picker-subtitle,
+window.hermes-app-picker .app-picker-app-description,
+window.hermes-app-picker .app-picker-empty {
+  color: @matcha_dim_text;
+}
+window.hermes-app-picker .app-picker-search {
+  background: alpha(white, 0.05);
+  color: @matcha_text;
+  border: 1px solid alpha(@matcha_border, 0.65);
+  border-radius: 7px;
+  padding: 4px 8px;
+}
+window.hermes-app-picker .app-picker-scroll {
+  background: alpha(@matcha_bg, 0.72);
+  border: 1px solid alpha(@matcha_border, 0.55);
+  border-radius: 8px;
+  padding: 4px;
+}
+window.hermes-app-picker .app-picker-section-title {
+  color: @matcha_dim_text;
+  font-size: 0.72em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 8px 8px 4px 8px;
+}
+window.hermes-app-picker .app-picker-row {
+  background: transparent;
+  color: @matcha_text;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 6px 8px;
+}
+window.hermes-app-picker .app-picker-row:hover {
+  background: alpha(white, 0.07);
+}
+window.hermes-app-picker .app-picker-row:checked {
+  background: alpha(@matcha_accent, 0.16);
+  border-color: alpha(@matcha_accent, 0.55);
+}
+window.hermes-app-picker .app-picker-app-name {
+  color: @matcha_text;
+  font-weight: 600;
+}
+window.hermes-app-picker .app-picker-default-badge {
+  background: alpha(@matcha_accent, 0.18);
+  color: @matcha_accent;
+  border-radius: 5px;
+  font-size: 0.76em;
+  font-weight: 600;
+  padding: 2px 7px;
+}
+window.hermes-app-picker .app-picker-remember {
+  color: @matcha_text;
+}
+window.hermes-app-picker .dialog-action-area {
+  padding: 8px 18px 14px 18px;
+}
+window.hermes-app-picker button {
+  background: alpha(white, 0.08);
+  color: @matcha_text;
+  border: 1px solid alpha(@matcha_border, 0.6);
+  border-radius: 7px;
+  padding: 5px 14px;
+  box-shadow: none;
+}
+window.hermes-app-picker button:hover {
+  background: alpha(white, 0.14);
+}
+window.hermes-app-picker button.suggested-action {
+  background: alpha(@matcha_accent, 0.24);
+  color: @matcha_text;
+  border-color: alpha(@matcha_accent, 0.72);
+}
+window.hermes-app-picker button.suggested-action:hover {
+  background: alpha(@matcha_accent, 0.34);
+}
+window.hermes-app-picker button.suggested-action:disabled {
+  background: alpha(white, 0.04);
+  color: alpha(@matcha_dim_text, 0.55);
+  border-color: alpha(@matcha_border, 0.35);
+}

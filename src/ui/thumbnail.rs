@@ -688,6 +688,7 @@ fn thumbnail_source(
         ThumbnailKind::FolderAlbum => {
             if let Some(candidate) = candidate
                 && candidate.path == path
+                && candidate.source_path.starts_with(path)
                 && candidate.identity == identity
                 && let Some(source_identity) = SourceIdentity::read(&candidate.source_path)
             {
@@ -774,13 +775,74 @@ fn render_thumbnail_with_cover(
 }
 
 pub(crate) fn folder_album_art(directory: &Path) -> Option<(std::path::PathBuf, ParseOperation)> {
+    // Artist folders keep art one level down (Artist/Album/cover.jpg), and
+    // multi-disc albums one more (Artist/Album/Disc 1/cover.jpg). Search
+    // breadth-first, deterministically and bounded, preferring a named
+    // cover over embedded track art at each level. Symlinked and hidden
+    // directories are never followed, and each directory is read once.
+    let (art, mut frontier) = scan_folder(directory);
+    if art.is_some() {
+        return art;
+    }
+    for _ in 0..2 {
+        frontier.sort();
+        frontier.truncate(128);
+        if frontier.is_empty() {
+            break;
+        }
+        let mut embedded = None;
+        let mut next = Vec::new();
+        for child in &frontier {
+            let (art, subdirs) = scan_folder(child);
+            match art {
+                Some(art @ (_, ParseOperation::ThumbnailImage)) => return Some(art),
+                Some(art) => {
+                    if embedded.is_none() {
+                        embedded = Some(art);
+                    }
+                }
+                None => {}
+            }
+            next.extend(subdirs);
+        }
+        if embedded.is_some() {
+            return embedded;
+        }
+        frontier = next;
+    }
+    None
+}
+
+/// One bounded read of a folder: its direct album art (named cover first,
+/// embedded track art second) plus its non-hidden, non-symlink subdirectories.
+fn scan_folder(
+    directory: &Path,
+) -> (
+    Option<(std::path::PathBuf, ParseOperation)>,
+    Vec<std::path::PathBuf>,
+) {
     let mut embedded = None;
     let mut images = Vec::new();
-    for entry in std::fs::read_dir(directory).ok()?.take(4096).flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+    let mut subdirs = Vec::new();
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return (None, subdirs);
+    };
+    for entry in entries.flatten().take(4096) {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name();
+        let hidden = name.to_str().is_some_and(|name| name.starts_with('.'));
+        if file_type.is_dir() {
+            if !hidden && subdirs.len() < 512 {
+                subdirs.push(entry.path());
+            }
             continue;
         }
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
         let extension = path
             .extension()
             .and_then(std::ffi::OsStr::to_str)
@@ -804,6 +866,8 @@ pub(crate) fn folder_album_art(directory: &Path) -> Option<(std::path::PathBuf, 
                 "folder" => Some(1),
                 "albumart" | "album-art" => Some(2),
                 "front" => Some(3),
+                "artist" => Some(4),
+                "fanart" => Some(5),
                 _ => None,
             };
             if let Some(rank) = rank {
@@ -812,11 +876,12 @@ pub(crate) fn folder_album_art(directory: &Path) -> Option<(std::path::PathBuf, 
         }
     }
     images.sort();
-    images
+    let art = images
         .into_iter()
         .next()
         .map(|(_, path)| (path, ParseOperation::ThumbnailImage))
-        .or(embedded)
+        .or(embedded);
+    (art, subdirs)
 }
 
 #[cfg(test)]

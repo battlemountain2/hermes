@@ -621,6 +621,39 @@ fn embedded_cover_source_identity_is_checked_and_selection_is_deterministic() {
 }
 
 #[test]
+fn artist_folders_use_album_cover_one_level_down() {
+    let fixture = Fixture::new();
+    let album = fixture.0.join("Album (2024)");
+    fs::create_dir_all(&album).expect("album dir");
+    fs::write(album.join("01.flac"), b"track").expect("track");
+    let cover = album.join("cover.jpg");
+    fs::write(&cover, b"jpeg").expect("cover");
+    assert_eq!(folder_album_art(&fixture.0).expect("artist art").0, cover);
+    // A direct artist image wins over the album cover.
+    let artist = fixture.write("artist.jpg", b"artist");
+    assert_eq!(folder_album_art(&fixture.0).expect("artist image").0, artist);
+}
+
+#[test]
+fn disc_folders_and_embedded_art_are_bounded_fallbacks() {
+    let fixture = Fixture::new();
+    let disc = fixture.0.join("Album").join("Disc 1");
+    fs::create_dir_all(&disc).expect("disc dir");
+    let cover = disc.join("front.png");
+    fs::write(&cover, b"png").expect("cover");
+    assert_eq!(folder_album_art(&fixture.0).expect("disc art").0, cover);
+
+    let embedded_fixture = Fixture::new();
+    let album = embedded_fixture.0.join("Album");
+    fs::create_dir_all(&album).expect("album dir");
+    let track = album.join("01.flac");
+    fs::write(&track, b"track").expect("track");
+    let art = folder_album_art(&embedded_fixture.0).expect("embedded art");
+    assert_eq!(art.0, track);
+    assert_eq!(art.1, ParseOperation::ThumbnailVideo);
+}
+
+#[test]
 fn changes_before_or_during_render_are_rejected() {
     let fixture = Fixture::new();
     let path = fixture.write("source.png", b"first");

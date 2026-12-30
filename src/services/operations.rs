@@ -174,6 +174,7 @@ pub enum OperationEvent {
         request_id: OperationRequestId,
         source: Location,
         move_source: bool,
+        target: Option<Location>,
     },
     TransferCompletedWithErrors {
         request_id: OperationRequestId,

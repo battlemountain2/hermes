@@ -35,7 +35,7 @@ pub fn show_shortcuts_window(parent: &impl IsA<gtk::Window>) {
     add_shortcut(&view_group, "Explorer view", "<Primary><Shift>3");
     add_shortcut(&view_group, "Toggle sidebar", "<Primary>b");
     add_shortcut(&view_group, "Quick Look preview", "space");
-    add_shortcut(&view_group, "Toggle preview panel", "<Primary>p");
+    add_shortcut(&view_group, "Toggle preview panel", "<Primary><Shift>p");
     add_shortcut(&view_group, "Fullscreen preview", "f");
     add_shortcut(&view_group, "Split view (dual pane)", "F3");
     add_shortcut(&view_group, "Switch split pane", "Tab");

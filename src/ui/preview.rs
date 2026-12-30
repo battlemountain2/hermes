@@ -72,6 +72,7 @@ struct PreviewState {
     media: RefCell<Option<media::MediaPreview>>,
     audio: RefCell<Option<audio::AudioPreview>>,
     audio_play_handler: RefCell<Option<Rc<dyn Fn()>>>,
+    close_handler: RefCell<Option<Rc<dyn Fn()>>>,
     image: RefCell<Option<image::ImagePreview>>,
     image_context_menu_handler: RefCell<Option<ImageContextMenuHandler>>,
     pdf: RefCell<Option<pdf_fullscreen::PdfFullscreen>>,
@@ -140,12 +141,19 @@ impl PreviewDrawer {
         header.append(&close);
         pane.append(&header);
 
-        let metadata = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        let metadata = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         metadata.add_css_class("preview-metadata");
         let (size_group, size) = metadata_value("SIZE");
+        size_group.set_hexpand(false);
         let (modified_group, modified) = metadata_value("MODIFIED");
+        modified_group.set_hexpand(false);
         let (type_group, content_type) = metadata_value("TYPE");
+        type_group.set_hexpand(true);
+        content_type.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        content_type.set_wrap(true);
+        content_type.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         let (rating_group, star_buttons, star_images) = metadata_rating("RATING");
+        rating_group.set_hexpand(false);
         metadata.append(&size_group);
         metadata.append(&modified_group);
         metadata.append(&type_group);
@@ -181,6 +189,7 @@ impl PreviewDrawer {
             media: RefCell::new(None),
             audio: RefCell::new(None),
             audio_play_handler: RefCell::new(None),
+            close_handler: RefCell::new(None),
             image: RefCell::new(None),
             image_context_menu_handler: RefCell::new(None),
             pdf: RefCell::new(None),
@@ -356,6 +365,10 @@ impl PreviewDrawer {
         self.state.show(entry);
     }
 
+    pub fn set_close_handler(&self, handler: Rc<dyn Fn()>) {
+        self.state.close_handler.replace(Some(handler));
+    }
+
     pub fn set_audio_play_handler(&self, handler: Rc<dyn Fn()>) {
         self.state.audio_play_handler.replace(Some(handler));
     }
@@ -375,6 +388,12 @@ impl PreviewDrawer {
 
     pub fn close(&self) {
         self.state.close();
+    }
+
+    /// Programmatic close (Quick Look opened, tab switch): does not clear
+    /// the user's preview-pane preference.
+    pub fn close_silent(&self) {
+        self.state.clone().close_inner(false);
     }
 
     pub fn toggle(&self, entry: Option<FileEntry>) {
@@ -486,7 +505,11 @@ impl PreviewState {
     }
 
     fn close(self: &Rc<Self>) {
-        self.opened.set(false);
+        self.clone().close_inner(true);
+    }
+
+    fn close_inner(self: &Rc<Self>, notify: bool) {
+        let was_open = self.opened.replace(false);
         self.animating.set(false);
         self.animation_generation
             .set(self.animation_generation.get().saturating_add(1));
@@ -502,6 +525,12 @@ impl PreviewState {
             split.set_position(split.width());
         }
         self.pane.set_size_request(MIN_WIDTH, -1);
+        if notify && was_open {
+            let handler = self.close_handler.borrow().clone();
+            if let Some(handler) = handler {
+                handler();
+            }
+        }
     }
 
     fn load(self: &Rc<Self>, entry: FileEntry, pdf_page: i32) {
@@ -531,8 +560,17 @@ impl PreviewState {
             ),
             _ => super::formatting::clear(&self.modified, "—"),
         }
-        self.content_type.set_text(file_extension(&entry));
+        self.content_type
+            .set_text(super::browser::entry_type_label(&entry));
+        self.rating_group.set_visible(!entry.is_directory());
         self.show_loading();
+        if entry.is_directory() {
+            self.load.borrow_mut().take();
+            self.pdf_loads.borrow_mut().clear();
+            self.current_request.set(None);
+            self.show_folder_preview(&entry);
+            return;
+        }
         if classify_by_name(&entry.native_name) == FormatFamily::Spreadsheet {
             let spinner = self.content.first_child();
             if let Some(spinner) = spinner.as_ref() {
@@ -1497,6 +1535,36 @@ impl PreviewState {
         clear_box(&self.content);
     }
 
+    fn show_folder_preview(&self, entry: &FileEntry) {
+        self.clear_content();
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        box_.add_css_class("preview-feedback");
+        box_.set_halign(gtk::Align::Center);
+        box_.set_valign(gtk::Align::Center);
+        box_.set_vexpand(true);
+        let art = gtk::Image::new();
+        art.add_css_class("preview-folder-art");
+        super::thumbnail::set_thumbnail_or_icon(
+            &art,
+            entry,
+            super::browser::entry_icon(entry),
+            96,
+            256,
+        );
+        let heading = gtk::Label::new(Some(&entry.display_name));
+        heading.add_css_class("preview-feedback-title");
+        heading.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        let detail = gtk::Label::new(Some(&entry.location.display_path()));
+        detail.add_css_class("preview-feedback-detail");
+        detail.set_justify(gtk::Justification::Center);
+        detail.set_wrap(true);
+        detail.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        box_.append(&art);
+        box_.append(&heading);
+        box_.append(&detail);
+        self.content.append(&box_);
+    }
+
     fn show_loading(&self) {
         self.clear_content();
         let spinner = gtk::Spinner::new();
@@ -2031,15 +2099,6 @@ fn clear_box(box_: &gtk::Box) {
     while let Some(child) = box_.first_child() {
         box_.remove(&child);
     }
-}
-
-fn file_extension(entry: &FileEntry) -> &str {
-    entry
-        .location
-        .native_path()
-        .and_then(|path| path.extension())
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("file")
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

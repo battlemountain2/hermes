@@ -30,6 +30,7 @@ pub(super) struct TransferTree {
 pub(super) struct Outcome {
     pub complete: bool,
     pub bytes: u64,
+    pub target: Option<gio::File>,
 }
 
 impl TransferTree {
@@ -211,6 +212,7 @@ impl TransferTree {
                                 return Ok(Outcome {
                                     complete: true,
                                     bytes: 0,
+                                    target: Some(target),
                                 });
                             }
                             Err(error) if error.matches(gio::IOErrorEnum::Exists) => {
@@ -243,6 +245,7 @@ impl TransferTree {
                     let mut outcome = Outcome {
                         complete: true,
                         bytes: 0,
+                        target: Some(target.clone()),
                     };
                     loop {
                         self.check_cancelled()?;
@@ -304,6 +307,7 @@ impl TransferTree {
                         return Ok(Outcome {
                             complete: true,
                             bytes: size,
+                            target: Some(target),
                         });
                     }
                     Err(error) if error.matches(gio::IOErrorEnum::Exists) => {

@@ -121,8 +121,19 @@ impl StatusBar {
             .set_text(&format_item_stats(count, total_bytes));
     }
 
+    #[cfg(test)]
     pub fn update_selection(&self, count: usize, total_bytes: u64) {
-        formatting::bind(&self.selection_info, Value::Selection(count, total_bytes));
+        self.update_selection_with_size(count, (count > 0 && total_bytes > 0).then_some(total_bytes));
+    }
+
+    pub fn update_selection_with_size(&self, count: usize, total_bytes: Option<u64>) {
+        if count == 0 {
+            formatting::clear(&self.selection_info, "");
+        } else if let Some(bytes) = total_bytes {
+            formatting::bind(&self.selection_info, Value::Selection(count, bytes));
+        } else {
+            formatting::clear(&self.selection_info, &format!("{count} selected"));
+        }
     }
 
     pub fn update_view_mode(&self, mode: crate::ui::browser_modes::BrowserMode) {

@@ -200,9 +200,12 @@ pub struct Browser {
     retained_tabs: RefCell<Vec<retained::RetainedTab>>,
     monitor_epoch: Cell<u64>,
     undo_history: RefCell<UndoHistory>,
-    pending_undo: RefCell<Option<(OperationRequestId, UndoEntry)>>,
+    pending_undo: RefCell<std::collections::HashMap<OperationRequestId, UndoEntry>>,
+    completed_moves:
+        RefCell<std::collections::HashMap<OperationRequestId, Vec<(Location, Location)>>>,
+    pending_undo_move_requests: RefCell<std::collections::HashSet<OperationRequestId>>,
     pending_renames: RefCell<VecDeque<(FileEntry, String)>>,
-    pending_undo_transfers: RefCell<VecDeque<(Location, Vec<Location>)>>,
+    pending_undo_transfers: RefCell<VecDeque<(Location, Vec<Location>, Vec<Option<String>>)>>,
     active_batch_done: RefCell<Vec<(Location, String, String)>>,
     recording_batch_undo: Cell<bool>,
     suppress_trash_undo: Cell<bool>,
@@ -234,7 +237,9 @@ impl Browser {
             retained_tabs: RefCell::new(Vec::new()),
             monitor_epoch: Cell::new(0),
             undo_history: RefCell::new(UndoHistory::new()),
-            pending_undo: RefCell::new(None),
+            pending_undo: RefCell::new(std::collections::HashMap::new()),
+            completed_moves: RefCell::new(std::collections::HashMap::new()),
+            pending_undo_move_requests: RefCell::new(std::collections::HashSet::new()),
             pending_renames: RefCell::new(VecDeque::new()),
             pending_undo_transfers: RefCell::new(VecDeque::new()),
             active_batch_done: RefCell::new(Vec::new()),
@@ -876,14 +881,14 @@ impl Browser {
                     }
                 })
                 .unwrap_or_else(|| entry.location.clone());
-            self.pending_undo.replace(Some((
+            self.pending_undo.borrow_mut().insert(
                 request_id,
                 UndoEntry::Rename {
                     location: target_location,
                     old_name,
                     new_name: new_name.clone(),
                 },
-            )));
+            );
         }
         let emit = self.operation_callback(request_id, true);
         let load = provider.rename(
@@ -1049,34 +1054,28 @@ impl Browser {
                     browser.delete(entries, false);
                     true
                 }
-                UndoEntry::Move {
-                    sources,
-                    destination,
-                } => {
-                    let Some(dest_path) = destination.native_path() else {
-                        return false;
-                    };
-                    let mut by_parent: std::collections::BTreeMap<std::path::PathBuf, Vec<Location>> =
-                        std::collections::BTreeMap::new();
-                    for source in sources {
-                        let Some(source_path) = source.native_path() else {
+                UndoEntry::Move { moved } => {
+                    let mut by_parent: std::collections::BTreeMap<
+                        std::path::PathBuf,
+                        (Vec<Location>, Vec<Option<String>>),
+                    > = std::collections::BTreeMap::new();
+                    for (original_source, current_target) in moved {
+                        let Some(source_path) = original_source.native_path() else {
                             continue;
                         };
                         let Some(parent) = source_path.parent() else {
                             continue;
                         };
-                        let Some(name) = source_path.file_name() else {
-                            continue;
-                        };
-                        let current = Location::local(dest_path.join(name));
-                        by_parent
-                            .entry(parent.to_path_buf())
-                            .or_default()
-                            .push(current);
+                        let orig_name = source_path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned());
+                        let entry = by_parent.entry(parent.to_path_buf()).or_default();
+                        entry.0.push(current_target);
+                        entry.1.push(orig_name);
                     }
-                    let queue: VecDeque<(Location, Vec<Location>)> = by_parent
+                    let queue: VecDeque<(Location, Vec<Location>, Vec<Option<String>>)> = by_parent
                         .into_iter()
-                        .map(|(parent, items)| (Location::local(parent), items))
+                        .map(|(parent, (items, names))| (Location::local(parent), items, names))
                         .collect();
                     if queue.is_empty() {
                         return false;
@@ -1089,11 +1088,11 @@ impl Browser {
     }
 
     fn start_next_undo_transfer(self: &Rc<Self>) -> bool {
-        let Some((destination, sources)) = self.pending_undo_transfers.borrow_mut().pop_front()
+        let Some((destination, sources, target_names)) =
+            self.pending_undo_transfers.borrow_mut().pop_front()
         else {
             return false;
         };
-        let target_names = vec![None; sources.len()];
         self.transfer_inner(destination, sources, target_names, true, false, false);
         true
     }
@@ -1115,12 +1114,12 @@ impl Browser {
             return;
         };
         if let Some(parent_path) = parent.native_path() {
-            self.pending_undo.replace(Some((
+            self.pending_undo.borrow_mut().insert(
                 request_id,
                 UndoEntry::Create {
                     location: Location::local(parent_path.join(&name)),
                 },
-            )));
+            );
         }
         let load = provider.create_directory(
             CreateDirectoryRequest {
@@ -1150,12 +1149,12 @@ impl Browser {
             return;
         };
         if let Some(parent_path) = parent.native_path() {
-            self.pending_undo.replace(Some((
+            self.pending_undo.borrow_mut().insert(
                 request_id,
                 UndoEntry::Create {
                     location: Location::local(parent_path.join(&name)),
                 },
-            )));
+            );
         }
         let load = provider.create_file(
             CreateFileRequest {
@@ -1208,10 +1207,9 @@ impl Browser {
         if !created.is_empty()
             && let Some(request_id) = self.current_operation.get()
         {
-            self.pending_undo.replace(Some((
-                request_id,
-                UndoEntry::Duplicate { created },
-            )));
+            self.pending_undo
+                .borrow_mut()
+                .insert(request_id, UndoEntry::Duplicate { created });
         }
     }
 
@@ -1240,13 +1238,9 @@ impl Browser {
         self.transfer_sources.replace(sources.clone());
         self.transfer_move_sources.set(move_sources);
         if record_undo && move_sources && destination.native_path().is_some() {
-            self.pending_undo.replace(Some((
-                request_id,
-                UndoEntry::Move {
-                    sources: sources.clone(),
-                    destination: destination.clone(),
-                },
-            )));
+            self.pending_undo_move_requests
+                .borrow_mut()
+                .insert(request_id);
         }
         self.emit(BrowserEvent::TransferStarted {
             total: sources.len(),
@@ -1493,9 +1487,10 @@ impl Browser {
                 return;
             }
             if let OperationEvent::TransferItemCompleted {
+                request_id,
                 source,
                 move_source,
-                ..
+                target,
             } = &event
             {
                 if !browser.transfer_operation.get()
@@ -1509,6 +1504,20 @@ impl Browser {
                 }
                 sources.retain(|location| location != source);
                 drop(sources);
+                if *move_source
+                    && browser
+                        .pending_undo_move_requests
+                        .borrow()
+                        .contains(request_id)
+                    && let Some(target) = target.clone()
+                {
+                    browser
+                        .completed_moves
+                        .borrow_mut()
+                        .entry(*request_id)
+                        .or_default()
+                        .push((source.clone(), target));
+                }
                 browser.emit(BrowserEvent::TransferItemCompleted {
                     source: source.clone(),
                     move_source: *move_source,
@@ -1596,8 +1605,11 @@ impl Browser {
             }
             browser.finish_operation();
             match event {
-                OperationEvent::Failed { message, .. } if rename => {
-                    browser.pending_undo.borrow_mut().take();
+                OperationEvent::Failed {
+                    request_id: done_id,
+                    message,
+                } if rename => {
+                    browser.pending_undo.borrow_mut().remove(&done_id);
                     if !browser.pending_renames.borrow().is_empty() {
                         browser.pending_renames.borrow_mut().clear();
                         browser.active_batch_done.borrow_mut().clear();
@@ -1605,9 +1617,14 @@ impl Browser {
                     }
                     browser.emit(BrowserEvent::RenameFailed { message });
                 }
-                OperationEvent::Failed { message, .. } => {
+                OperationEvent::Failed {
+                    request_id: done_id,
+                    message,
+                } => {
                     browser.suppress_trash_undo.set(false);
-                    browser.pending_undo.borrow_mut().take();
+                    browser.pending_undo.borrow_mut().remove(&done_id);
+                    browser.pending_undo_move_requests.borrow_mut().remove(&done_id);
+                    browser.completed_moves.borrow_mut().remove(&done_id);
                     browser.pending_undo_transfers.borrow_mut().clear();
                     browser.emit(BrowserEvent::OperationFailed { message });
                 }
@@ -1634,26 +1651,39 @@ impl Browser {
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
                 OperationEvent::Renamed { request_id: done_id } => {
-                    if let Some((pending_id, undo_entry)) = browser.pending_undo.borrow_mut().take()
-                    {
-                        if pending_id == done_id {
-                            browser.undo_history.borrow_mut().push(undo_entry);
-                        }
+                    if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
+                        browser.undo_history.borrow_mut().push(undo_entry);
                     }
                     let more = browser.start_next_queued_rename();
                     if !more {
                         browser.emit(BrowserEvent::RenameCompleted);
                     }
                 }
-                OperationEvent::TransferCompletedWithErrors { message, .. } => {
-                    browser.pending_undo.borrow_mut().take();
+                OperationEvent::TransferCompletedWithErrors {
+                    request_id: done_id,
+                    message,
+                } => {
+                    browser.pending_undo.borrow_mut().remove(&done_id);
+                    let was_tracked = browser
+                        .pending_undo_move_requests
+                        .borrow_mut()
+                        .remove(&done_id);
+                    if was_tracked
+                        && let Some(moved) = browser.completed_moves.borrow_mut().remove(&done_id)
+                        && !moved.is_empty()
+                    {
+                        browser
+                            .undo_history
+                            .borrow_mut()
+                            .push(UndoEntry::Move { moved });
+                    } else {
+                        browser.completed_moves.borrow_mut().remove(&done_id);
+                    }
                     browser.pending_undo_transfers.borrow_mut().clear();
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
                 OperationEvent::Created { request_id: done_id } => {
-                    if let Some((pending_id, undo_entry)) = browser.pending_undo.borrow_mut().take()
-                        && pending_id == done_id
-                    {
+                    if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
                         browser.undo_history.borrow_mut().push(undo_entry);
                     }
                     if let Some(depth) = browser.active_depth() {
@@ -1661,10 +1691,23 @@ impl Browser {
                     }
                 }
                 OperationEvent::Pasted { request_id: done_id } => {
-                    if let Some((pending_id, undo_entry)) = browser.pending_undo.borrow_mut().take()
-                        && pending_id == done_id
-                    {
+                    if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
                         browser.undo_history.borrow_mut().push(undo_entry);
+                    }
+                    let was_tracked = browser
+                        .pending_undo_move_requests
+                        .borrow_mut()
+                        .remove(&done_id);
+                    if was_tracked
+                        && let Some(moved) = browser.completed_moves.borrow_mut().remove(&done_id)
+                        && !moved.is_empty()
+                    {
+                        browser
+                            .undo_history
+                            .borrow_mut()
+                            .push(UndoEntry::Move { moved });
+                    } else {
+                        browser.completed_moves.borrow_mut().remove(&done_id);
                     }
                     let _ = browser.start_next_undo_transfer();
                 }

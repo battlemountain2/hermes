@@ -17,8 +17,8 @@ pub enum UndoEntry {
         new_name: String,
     },
     Move {
-        sources: Vec<Location>,
-        destination: Location,
+        /// `(original_source, actual_destination)` pairs for items that actually moved.
+        moved: Vec<(Location, Location)>,
     },
     Trash {
         entries: Vec<FileEntry>,
@@ -39,11 +39,11 @@ impl UndoEntry {
     pub fn description(&self) -> String {
         match self {
             Self::Rename { old_name, .. } => format!("Undo rename of {old_name}"),
-            Self::Move { sources, .. } => {
-                if sources.len() == 1 {
-                    format!("Undo move of {}", sources[0].display_name())
+            Self::Move { moved } => {
+                if moved.len() == 1 {
+                    format!("Undo move of {}", moved[0].0.display_name())
                 } else {
-                    format!("Undo move of {} items", sources.len())
+                    format!("Undo move of {} items", moved.len())
                 }
             }
             Self::Trash { entries, .. } => {

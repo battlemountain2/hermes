@@ -26,6 +26,18 @@ use crate::{
 const EXPLORER_COLUMN_WIDTHS: [i32; 4] = [320, 90, 120, 150];
 const DEFAULT_GRID_THUMBNAIL_SIZE: i32 = 64;
 const GRID_THUMBNAIL_SIZES: [i32; 8] = [48, 64, 80, 96, 128, 160, 192, 256];
+pub(super) const LIST_ICON_SIZES: [i32; 7] = [14, 18, 22, 26, 32, 40, 48];
+pub(super) const DEFAULT_LIST_ICON_SIZE: i32 = 18;
+
+pub(super) fn stepped_icon_size(sizes: &[i32], current: i32, steps: i32) -> i32 {
+    let index = sizes
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, candidate)| (i64::from(**candidate) - i64::from(current)).abs())
+        .map(|(index, _)| index as i32)
+        .unwrap_or(0);
+    sizes[(index + steps).clamp(0, sizes.len() as i32 - 1) as usize]
+}
 
 pub(super) fn explorer_preview_reservation() -> i32 {
     EXPLORER_COLUMN_WIDTHS.iter().sum::<i32>() + 4
@@ -167,9 +179,9 @@ struct ActiveModeRename {
 
 struct ActiveModeNewFolder {
     field: gtk::Entry,
-    placeholder: Option<gtk::StringList>,
+    placeholder: Option<gio::ListStore>,
     stack: Option<gtk::Stack>,
-    source_model: Option<gtk::StringList>,
+    source_model: Option<gio::ListStore>,
     view: gtk::Widget,
 }
 
@@ -182,7 +194,7 @@ struct BoundModeItem {
 struct Pane {
     depth: usize,
     shell: gtk::Box,
-    model: gtk::StringList,
+    model: gio::ListStore,
     selection: gtk::MultiSelection,
     filtered_model: Option<gio::ListModel>,
     syncing_selection: Rc<Cell<bool>>,
@@ -196,8 +208,9 @@ struct Pane {
     bound_items: Rc<RefCell<Vec<BoundModeItem>>>,
     filter_entry: Option<gtk::Entry>,
     filter_button: Option<gtk::ToggleButton>,
-    new_folder_placeholder: Option<gtk::StringList>,
+    new_folder_placeholder: Option<gio::ListStore>,
     thumbnail_scale: Option<gtk::Scale>,
+    thumbnail_value: Option<gtk::Label>,
     /// The grouped Grid overview's tiles, which sit outside `view`.
     tiles: Option<GridTiles>,
 }
@@ -220,6 +233,7 @@ pub struct ModeViews {
     mode: BrowserMode,
     density: BrowserDensity,
     grid_thumbnail_size: Rc<Cell<i32>>,
+    list_icon_size: Rc<Cell<i32>>,
     load_errors: Vec<(usize, String)>,
 }
 
@@ -242,9 +256,8 @@ impl ModeViews {
         presentation
             .context_state
             .replace(self.context_state.borrow().clone());
-        presentation
-            .grid_thumbnail_size
-            .set(self.grid_thumbnail_size.get());
+        presentation.grid_thumbnail_size = self.grid_thumbnail_size.clone();
+        presentation.list_icon_size = self.list_icon_size.clone();
         presentation.mode = self.mode;
         presentation.set_density(self.density);
         presentation.stack.set_visible_child_name(match self.mode {
@@ -296,6 +309,7 @@ impl ModeViews {
             mode: BrowserMode::Columns,
             density: BrowserDensity::Compact,
             grid_thumbnail_size: Rc::new(Cell::new(DEFAULT_GRID_THUMBNAIL_SIZE)),
+            list_icon_size: Rc::new(Cell::new(DEFAULT_LIST_ICON_SIZE)),
             load_errors: Vec::new(),
         }
     }
@@ -314,6 +328,84 @@ impl ModeViews {
 
     pub fn grid_thumbnail_size(&self) -> i32 {
         self.grid_thumbnail_size.get()
+    }
+
+    pub(super) fn scroll_to_source_position(&self, depth: usize, position: usize) {
+        for pane in self.panes_at(depth) {
+            if let Some(row) =
+                view_position_for_source(&pane.model, pane.filtered_model.as_ref(), position)
+            {
+                if let Ok(grid) = pane.view.clone().downcast::<gtk::GridView>() {
+                    grid.scroll_to(row, gtk::ListScrollFlags::FOCUS, None);
+                } else if let Ok(list) = pane.view.clone().downcast::<gtk::ListView>() {
+                    list.scroll_to(row, gtk::ListScrollFlags::FOCUS, None);
+                }
+            }
+        }
+    }
+
+    pub(super) fn list_icon_size(&self) -> Rc<Cell<i32>> {
+        self.list_icon_size.clone()
+    }
+
+    /// Ctrl+scroll / Ctrl+plus/minus icon zoom for the visible mode.
+    pub(super) fn zoom_icons(&self, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        match self.mode {
+            BrowserMode::Grid => {
+                let size = stepped_icon_size(
+                    &GRID_THUMBNAIL_SIZES,
+                    self.grid_thumbnail_size.get(),
+                    steps,
+                );
+                self.set_grid_thumbnail_size(size);
+            }
+            BrowserMode::Explorer | BrowserMode::Columns => {
+                let size = stepped_icon_size(&LIST_ICON_SIZES, self.list_icon_size.get(), steps);
+                self.set_list_icon_size(size);
+            }
+        }
+    }
+
+    pub(super) fn reset_icon_zoom(&self) {
+        match self.mode {
+            BrowserMode::Grid => self.set_grid_thumbnail_size(DEFAULT_GRID_THUMBNAIL_SIZE),
+            BrowserMode::Explorer | BrowserMode::Columns => {
+                self.set_list_icon_size(DEFAULT_LIST_ICON_SIZE)
+            }
+        }
+    }
+
+    fn set_grid_thumbnail_size(&self, size: i32) {
+        self.grid_thumbnail_size.set(size);
+        for pane in &self.grid_panes {
+            if let Some(scale) = &pane.thumbnail_scale {
+                scale.set_value(thumbnail_size_index(size) as f64);
+            }
+            if let Some(value) = &pane.thumbnail_value {
+                value.set_label(&format!("{size} px"));
+            }
+            if let Some(filtered) = &pane.filtered_model {
+                refresh_grid_thumbnail_size(
+                    &Rc::downgrade(&self.browser),
+                    pane.depth,
+                    &pane.model,
+                    filtered,
+                    &pane.bound_items,
+                    size,
+                );
+            }
+            refresh_grid_tiles(pane, &self.browser, size);
+        }
+    }
+
+    pub(super) fn set_list_icon_size(&self, size: i32) {
+        self.list_icon_size.set(size);
+        if let Some(pane) = &self.explorer_pane {
+            refresh_explorer_icon_size(pane, &self.browser, size);
+        }
     }
 
     pub fn selected_positions(&self) -> Option<(usize, Vec<usize>)> {
@@ -422,7 +514,11 @@ impl ModeViews {
         let Some(placeholder) = pane.new_folder_placeholder.as_ref() else {
             return false;
         };
-        placeholder.splice(0, placeholder.n_items(), &[""]);
+        placeholder.splice(
+            0,
+            placeholder.n_items(),
+            &[super::browser::entry_row::EntryRowObject::placeholder()],
+        );
         pane.stack.set_visible_child_name("content");
         let bound_items = pane.bound_items.clone();
         let active = self.active_new_folder.clone();
@@ -448,7 +544,7 @@ impl ModeViews {
                     .ok()
             });
             let Some(field) = field else {
-                placeholder.splice(0, placeholder.n_items(), &[]);
+                placeholder.remove_all();
                 view.remove_css_class("creating-folder");
                 return;
             };
@@ -683,6 +779,7 @@ impl ModeViews {
         self.set_density(new_density);
     }
 
+    #[cfg(test)]
     pub fn reset_zoom(&mut self) {
         if self.mode == BrowserMode::Grid
             && let Some(pane) = self.grid_panes.last()
@@ -782,6 +879,7 @@ impl ModeViews {
                         self.transfer_handler.clone(),
                         self.cut_locations.clone(),
                         self.active_new_folder.clone(),
+                        self.list_icon_size.clone(),
                         *depth,
                         &location.display_name(),
                     );
@@ -796,7 +894,7 @@ impl ModeViews {
                         let values: Vec<_> = insertion
                             .entries
                             .iter()
-                            .map(|entry| entry.display_name.as_str())
+                            .map(super::browser::entry_row::EntryRowObject::from_entry)
                             .collect();
                         pane.model.splice(insertion.position as u32, 0, &values);
                     }
@@ -829,7 +927,7 @@ impl ModeViews {
                         let values: Vec<_> = splice
                             .entries
                             .iter()
-                            .map(|entry| entry.display_name.as_str())
+                            .map(super::browser::entry_row::EntryRowObject::from_entry)
                             .collect();
                         pane.model
                             .splice(splice.position as u32, splice.removed as u32, &values);
@@ -842,7 +940,7 @@ impl ModeViews {
                     pane.notice.set_visible(false);
                     pane.loading.set(true);
                     pane.transition.begin();
-                    pane.model.splice(0, pane.model.n_items(), &[]);
+                    pane.model.remove_all();
                 }
             }
             BrowserEvent::LoadNotice { depth, message } => {
@@ -1132,6 +1230,7 @@ impl ModeViews {
             self.transfer_handler.clone(),
             self.cut_locations.clone(),
             self.active_new_folder.clone(),
+            self.list_icon_size.clone(),
             depth,
             &snapshot.location.display_name(),
         );
@@ -1196,7 +1295,7 @@ fn finish_mode_new_folder(active: &ActiveModeNewFolder) {
     active.field.set_tooltip_text(None);
     active.view.remove_css_class("creating-folder");
     if let Some(placeholder) = active.placeholder.as_ref() {
-        placeholder.splice(0, placeholder.n_items(), &[]);
+        placeholder.remove_all();
     }
     if active
         .source_model
@@ -1374,7 +1473,7 @@ impl GridGroup {
 fn bind_grid_sections(
     browser: &Rc<Browser>,
     depth: usize,
-    model: &gtk::StringList,
+    model: &gio::ListStore,
     sections: &gtk::Box,
     group: Rc<Cell<Option<GridGroup>>>,
     filter: gtk::CustomFilter,
@@ -1382,6 +1481,7 @@ fn bind_grid_sections(
     group_title: gtk::Label,
     tiles: GridTiles,
     single_click_previews: Rc<Cell<bool>>,
+    thumbnail_size: Rc<Cell<i32>>,
 ) {
     const PREVIEW_ITEMS: usize = 6;
     let browser = Rc::downgrade(browser);
@@ -1405,7 +1505,8 @@ fn bind_grid_sections(
             group.clone(),
             pending.clone(),
         );
-        let (tiles, skipped) = (tiles.clone(), skipped.clone());
+        let (tiles, skipped, thumbnail_size) =
+            (tiles.clone(), skipped.clone(), thumbnail_size.clone());
         let single_click_previews = single_click_previews.clone();
         glib::idle_add_local_once(move || {
             pending.set(false);
@@ -1485,15 +1586,16 @@ fn bind_grid_sections(
                 items.set_halign(gtk::Align::Start);
                 for (index, entry) in sample {
                     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                    card.set_size_request(108, 90);
+                    let tile_size = thumbnail_size.get();
+                    card.set_size_request(tile_size + 44, tile_size + 26);
                     card.set_valign(gtk::Align::Center);
                     let icon = gtk::Image::new();
                     super::thumbnail::set_thumbnail_or_icon(
                         &icon,
                         entry,
                         super::browser::entry_icon(entry),
-                        34,
-                        64,
+                        (tile_size * 34 / 64).max(18),
+                        tile_size,
                     );
                     card.append(&icon);
                     let label = gtk::Label::new(Some(&entry.display_name));
@@ -1719,14 +1821,15 @@ fn build_grid_pane(
         {
             return false;
         }
-        let Some(item) = item.downcast_ref::<gtk::StringObject>() else {
+        let Some(item) = item.downcast_ref::<super::browser::entry_row::EntryRowObject>() else {
             return false;
         };
         let query = query.borrow();
-        query.is_empty() || item.string().to_lowercase().contains(query.as_str())
+        item.matches_query(query.as_str())
     });
     let filtered_model = gtk::FilterListModel::new(Some(model.clone()), Some(filter.clone()));
-    let new_folder_placeholder = gtk::StringList::new(&[]);
+    let new_folder_placeholder =
+        gio::ListStore::new::<super::browser::entry_row::EntryRowObject>();
     let flattened_models = gio::ListStore::new::<gio::ListModel>();
     flattened_models.append(&new_folder_placeholder.clone().upcast::<gio::ListModel>());
     flattened_models.append(&filtered_model.clone().upcast::<gio::ListModel>());
@@ -1962,7 +2065,7 @@ fn build_grid_pane(
                 &icon,
                 entry,
                 super::browser::entry_icon(entry),
-                26,
+                thumbnail_size_for_bind.get(),
                 thumbnail_size_for_bind.get(),
             );
             icon.set_opacity(if entry.is_directory() { 1.0 } else { 0.72 });
@@ -1988,6 +2091,8 @@ fn build_grid_pane(
     let bound_for_size = bound_items.clone();
     let thumbnail_size_for_change = thumbnail_size.clone();
     let value_for_change = controls.thumbnail_value.clone();
+    let tiles_for_change = Rc::new(RefCell::new(None::<GridTiles>));
+    let tiles_for_cb = tiles_for_change.clone();
     let weak_state_for_change = options.peek_state.clone();
     controls
         .thumbnail_scale
@@ -2012,11 +2117,38 @@ fn build_grid_pane(
             let filtered = filtered_for_size.clone();
             let bound = bound_for_size.clone();
             let size_state = thumbnail_size_for_change.clone();
+            let tiles_for_timeout = tiles_for_cb.clone();
             let source =
                 glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
                     pending_for_timeout.take();
                     size_state.set(size);
                     refresh_grid_thumbnail_size(&browser, depth, &model, &filtered, &bound, size);
+                    if let (Some(browser), Some(tiles)) =
+                        (browser.upgrade(), tiles_for_timeout.borrow().as_ref())
+                        && let Some(entries) = browser.column_entries(depth)
+                    {
+                        for (location, tile) in tiles.borrow().iter() {
+                            let (Some(tile), Some(entry)) = (
+                                tile.upgrade(),
+                                entries.iter().find(|entry| &entry.location == location),
+                            ) else {
+                                continue;
+                            };
+                            let Some(card) = tile.child().and_downcast::<gtk::Box>() else {
+                                continue;
+                            };
+                            card.set_size_request(size + 44, size + 26);
+                            if let Some(icon) = card.first_child().and_downcast::<gtk::Image>() {
+                                super::thumbnail::set_thumbnail_or_icon(
+                                    &icon,
+                                    entry,
+                                    super::browser::entry_icon(entry),
+                                    (size * 34 / 64).max(18),
+                                    size,
+                                );
+                            }
+                        }
+                    }
                 });
             pending_thumbnail_resize.replace(Some(source));
         });
@@ -2077,7 +2209,9 @@ fn build_grid_pane(
         mode_title,
         tiles.clone(),
         single_click_previews,
+        thumbnail_size.clone(),
     );
+    tiles_for_change.replace(Some(tiles.clone()));
     let shell = pane;
     let transition = LoadingTransition::new(&stack, &spinner);
     Pane {
@@ -2099,6 +2233,7 @@ fn build_grid_pane(
         filter_button: Some(controls.filter_button),
         new_folder_placeholder: Some(new_folder_placeholder),
         thumbnail_scale: Some(controls.thumbnail_scale),
+        thumbnail_value: Some(controls.thumbnail_value),
         tiles: Some(tiles),
     }
 }
@@ -2106,7 +2241,7 @@ fn build_grid_pane(
 fn refresh_grid_thumbnail_size(
     browser: &Weak<Browser>,
     depth: usize,
-    model: &gtk::StringList,
+    model: &gio::ListStore,
     filtered_model: &gio::ListModel,
     bound_items: &RefCell<Vec<BoundModeItem>>,
     size: i32,
@@ -2118,22 +2253,11 @@ fn refresh_grid_thumbnail_size(
         let Some(item) = bound.item.upgrade() else {
             return;
         };
-        let Some(card) = bound
-            .widget
-            .upgrade()
-            .and_downcast::<gtk::Overlay>()
-            .and_then(|overlay| overlay.child())
-            .and_downcast::<gtk::Box>()
-        else {
+        let Some(widget) = bound.widget.upgrade() else {
             return;
         };
-        let Some(icon) = card
-            .first_child()
-            .and_downcast::<gtk::CenterBox>()
-            .and_then(|centered| centered.center_widget())
-            .and_downcast::<gtk::Box>()
-            .and_then(|content| content.first_child())
-            .and_downcast::<gtk::Image>()
+        let Some(icon) =
+            descendant_with_class(&widget, "grid-card-icon").and_downcast::<gtk::Image>()
         else {
             return;
         };
@@ -2148,11 +2272,73 @@ fn refresh_grid_thumbnail_size(
             &icon,
             &entry,
             super::browser::entry_icon(&entry),
-            26,
+            size,
             size,
         );
         icon.set_opacity(if entry.is_directory() { 1.0 } else { 0.72 });
     });
+}
+
+fn refresh_grid_tiles(pane: &Pane, browser: &Rc<Browser>, size: i32) {
+    let Some(tiles) = &pane.tiles else { return };
+    let Some(entries) = browser.column_entries(pane.depth) else {
+        return;
+    };
+    for (location, tile) in tiles.borrow().iter() {
+        let (Some(tile), Some(entry)) = (
+            tile.upgrade(),
+            entries.iter().find(|entry| &entry.location == location),
+        ) else {
+            continue;
+        };
+        let Some(card) = tile.child().and_downcast::<gtk::Box>() else {
+            continue;
+        };
+        card.set_size_request(size + 44, size + 26);
+        if let Some(icon) = card.first_child().and_downcast::<gtk::Image>() {
+            super::thumbnail::set_thumbnail_or_icon(
+                &icon,
+                entry,
+                super::browser::entry_icon(entry),
+                (size * 34 / 64).max(18),
+                size,
+            );
+        }
+    }
+}
+
+fn refresh_explorer_icon_size(pane: &Pane, browser: &Rc<Browser>, size: i32) {
+    for bound in pane.bound_items.borrow().iter() {
+        let (Some(item), Some(row)) = (
+            bound.item.upgrade(),
+            bound.widget.upgrade().and_downcast::<gtk::Box>(),
+        ) else {
+            continue;
+        };
+        let Some(icon) = row
+            .first_child()
+            .and_downcast::<gtk::Box>()
+            .and_then(|name_cell| name_cell.first_child())
+            .and_downcast::<gtk::Image>()
+        else {
+            continue;
+        };
+        let Some(position) =
+            source_position_for_view(&pane.model, pane.filtered_model.as_ref(), item.position())
+        else {
+            continue;
+        };
+        let Some(entry) = browser.entry_at(pane.depth, position) else {
+            continue;
+        };
+        super::thumbnail::set_thumbnail_or_icon(
+            &icon,
+            &entry,
+            super::browser::entry_icon(&entry),
+            size,
+            size,
+        );
+    }
 }
 
 fn configure_grid_density(pane: &Pane, density: BrowserDensity) {
@@ -2473,6 +2659,7 @@ fn build_explorer_pane(
     transfer_handler: TransferHandlerSlot,
     cut_locations: Rc<RefCell<Vec<Location>>>,
     active_new_folder: Rc<RefCell<Option<ActiveModeNewFolder>>>,
+    icon_size: Rc<Cell<i32>>,
     depth: usize,
     title: &str,
 ) -> Pane {
@@ -2497,18 +2684,19 @@ fn build_explorer_pane(
     let filter_query = Rc::new(RefCell::new(String::new()));
     let query = filter_query.clone();
     let filter = gtk::CustomFilter::new(move |item| {
-        let Some(item) = item.downcast_ref::<gtk::StringObject>() else {
+        let Some(item) = item.downcast_ref::<super::browser::entry_row::EntryRowObject>() else {
             return false;
         };
         let query = query.borrow();
-        query.is_empty() || item.string().to_lowercase().contains(query.as_str())
+        item.matches_query(query.as_str())
     });
     let filtered_model = gtk::FilterListModel::new(Some(model.clone()), Some(filter.clone()));
     filter_entry.connect_changed(move |entry| {
         *filter_query.borrow_mut() = entry.text().to_lowercase();
         filter.changed(gtk::FilterChange::Different);
     });
-    let new_folder_placeholder = gtk::StringList::new(&[]);
+    let new_folder_placeholder =
+        gio::ListStore::new::<super::browser::entry_row::EntryRowObject>();
     let flattened_models = gio::ListStore::new::<gio::ListModel>();
     flattened_models.append(&new_folder_placeholder.clone().upcast::<gio::ListModel>());
     flattened_models.append(&filtered_model.upcast::<gio::ListModel>());
@@ -2639,6 +2827,7 @@ fn build_explorer_pane(
     let source_for_bind = model.clone();
     let view_model_for_bind = view_model_object.clone();
     let cuts_for_bind = cut_locations.clone();
+    let icon_size_for_bind = icon_size.clone();
     factory.connect_bind(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
@@ -2683,8 +2872,8 @@ fn build_explorer_pane(
                 &icon,
                 &entry,
                 super::browser::entry_icon(&entry),
-                18,
-                18,
+                icon_size_for_bind.get(),
+                icon_size_for_bind.get(),
             );
             name.set_label(&entry.display_name);
             name.set_tooltip_text(None);
@@ -2791,6 +2980,7 @@ fn build_explorer_pane(
         filter_button: Some(filter_button),
         new_folder_placeholder: Some(new_folder_placeholder),
         thumbnail_scale: None,
+        thumbnail_value: None,
         tiles: None,
     }
 }
@@ -2804,7 +2994,7 @@ fn pane_base(
 ) -> (
     gtk::Box,
     gtk::Box,
-    gtk::StringList,
+    gio::ListStore,
     gtk::Stack,
     gtk::Label,
     gtk::Spinner,
@@ -2865,7 +3055,7 @@ fn pane_base(
         shell.append(&stack);
     }
 
-    let model = gtk::StringList::new(&[]);
+    let model = gio::ListStore::new::<super::browser::entry_row::EntryRowObject>();
     (shell, content, model, stack, status, spinner, notice)
 }
 
@@ -3226,7 +3416,7 @@ fn install_file_hover(
     anchor: &impl IsA<gtk::Widget>,
     item: &gtk::ListItem,
     browser: Weak<Browser>,
-    source: gtk::StringList,
+    source: gio::ListStore,
     filtered: gio::ListModel,
     depth: usize,
 ) {
@@ -3250,7 +3440,7 @@ fn install_grid_peek(
     item: &gtk::ListItem,
     state: Option<Weak<super::browser::ViewState>>,
     browser: Weak<Browser>,
-    source: gtk::StringList,
+    source: gio::ListStore,
     filtered: gio::ListModel,
     depth: usize,
 ) {
@@ -3322,7 +3512,7 @@ fn install_explorer_drag_drop(
     browser: Weak<Browser>,
     transfer_handler: TransferHandlerSlot,
     depth: usize,
-    position_map: Option<(gtk::StringList, gio::ListModel)>,
+    position_map: Option<(gio::ListStore, gio::ListModel)>,
 ) {
     let drag = gtk::DragSource::builder()
         .actions(gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE)
@@ -3541,7 +3731,7 @@ fn install_modified_selection_click(
 }
 
 fn source_position_for_view(
-    source: &gtk::StringList,
+    source: &gio::ListStore,
     filtered: Option<&gio::ListModel>,
     position: u32,
 ) -> Option<usize> {
@@ -3553,7 +3743,7 @@ fn source_position_for_view(
 }
 
 fn source_positions_for_view(
-    source: &gtk::StringList,
+    source: &gio::ListStore,
     filtered: Option<&gio::ListModel>,
     positions: impl IntoIterator<Item = u32>,
 ) -> Vec<u32> {
@@ -3564,7 +3754,7 @@ fn source_positions_for_view(
 }
 
 fn view_position_for_source(
-    source: &gtk::StringList,
+    source: &gio::ListStore,
     filtered: Option<&gio::ListModel>,
     position: usize,
 ) -> Option<u32> {
@@ -3581,7 +3771,7 @@ fn install_preview_click(
     browser: Weak<Browser>,
     enabled: Rc<Cell<bool>>,
     depth: usize,
-    position_map: Option<(gtk::StringList, gio::ListModel)>,
+    position_map: Option<(gio::ListStore, gio::ListModel)>,
 ) {
     let click = gtk::GestureClick::new();
     click.set_button(1);
@@ -3629,7 +3819,7 @@ fn connect_selection(
     syncing: &Rc<Cell<bool>>,
     browser: Rc<Browser>,
     depth: usize,
-    source: gtk::StringList,
+    source: gio::ListStore,
     filtered: Option<gio::ListModel>,
 ) {
     let syncing = syncing.clone();
@@ -3689,7 +3879,7 @@ fn refresh_cut_pane(pane: &Pane, browser: &Browser, cuts: &[Location]) {
 fn replace_entries(pane: &Pane, entries: &[FileEntry]) {
     let values: Vec<_> = entries
         .iter()
-        .map(|entry| entry.display_name.as_str())
+        .map(super::browser::entry_row::EntryRowObject::from_entry)
         .collect();
     let syncing = pane.syncing_selection.replace(true);
     pane.model.splice(0, pane.model.n_items(), &values);

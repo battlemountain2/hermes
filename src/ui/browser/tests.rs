@@ -635,13 +635,13 @@ fn desktop_navigation_releases_discarded_presentations() {
             assert_eq!(
                 previous
                     .iter()
-                    .any(|(label, _)| label == "grid GtkStringList"),
+                    .any(|(label, _)| label == "grid GListStore"),
                 mode == BrowserMode::Grid
             );
             assert_eq!(
                 previous
                     .iter()
-                    .any(|(label, _)| label == "explorer GtkStringList"),
+                    .any(|(label, _)| label == "explorer GListStore"),
                 mode == BrowserMode::Explorer
             );
         }
@@ -808,6 +808,7 @@ fn desktop_transfer_outcomes_preserve_cut_clipboard() {
                 request_id,
                 source: source.location.clone(),
                 move_source,
+                target: None,
             });
         };
 

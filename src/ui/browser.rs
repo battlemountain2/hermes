@@ -34,6 +34,7 @@ const COLUMN_WIDTH: i32 = 300;
 const COLUMN_OFFSET: i32 = 24;
 const COLUMN_TRANSITION: Duration = Duration::from_millis(220);
 
+#[cfg(test)]
 mod app_chooser;
 mod conflicts;
 pub(super) mod loading;
@@ -258,6 +259,9 @@ pub(super) struct ViewState {
     pending_tab_view: Cell<Option<(BrowserMode, BrowserDensity)>>,
     active_context_menu: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     density_change_handler: RefCell<Option<DensityChangeHandler>>,
+    list_icon_size: Rc<Cell<i32>>,
+    type_jump_buffer: Rc<RefCell<String>>,
+    type_jump_timer: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 #[derive(Clone)]
@@ -367,6 +371,7 @@ impl BrowserView {
             ..crate::model::ViewPreferences::default()
         });
         let mode_views = ModeViews::new(&scroller, browser.clone());
+        let list_icon_size = mode_views.list_icon_size();
         let presentations = gtk::Stack::builder()
             .hexpand(true)
             .vexpand(true)
@@ -455,6 +460,9 @@ impl BrowserView {
             pending_tab_view: Cell::new(None),
             active_context_menu: RefCell::new(None),
             density_change_handler: RefCell::new(None),
+            list_icon_size,
+            type_jump_buffer: Rc::new(RefCell::new(String::new())),
+            type_jump_timer: Rc::new(RefCell::new(None)),
         });
 
         if let Some(display) = gtk::gdk::Display::default() {
@@ -502,32 +510,71 @@ impl BrowserView {
             gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         scroll_input.set_propagation_phase(gtk::PropagationPhase::Capture);
         let scroll_state = Rc::downgrade(&state);
+        let scroll_accumulator = Rc::new(Cell::new(0.0_f64));
         scroll_input.connect_scroll(move |controller, _dx, dy| {
-            let modifiers = controller.current_event_state();
-            if modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                && dy.abs() > 0.05
-                && let Some(state) = scroll_state.upgrade()
+            let Some(state) = scroll_state.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            state
+                .horizontal_scroll_generation
+                .set(state.horizontal_scroll_generation.get().wrapping_add(1));
+            // Ctrl+scroll resizes icons instead of scrolling, Finder-style.
+            // Smooth trackpad deltas accumulate until they make a whole step.
+            if controller
+                .current_event_state()
+                .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                && dy != 0.0
             {
-                let direction = if dy < 0.0 { 1 } else { -1 };
-                state.mode_views.borrow_mut().step_zoom(direction);
-                let density = state.mode_views.borrow().density();
-                state.overlay.remove_css_class("density-compact");
-                state.overlay.remove_css_class("density-airy");
-                state.overlay.add_css_class(match density {
-                    BrowserDensity::Compact => "density-compact",
-                    BrowserDensity::Airy => "density-airy",
-                });
-                state.notify_density_change();
+                let accumulated = scroll_accumulator.get() - dy;
+                let steps = accumulated.trunc() as i32;
+                scroll_accumulator.set(accumulated - f64::from(steps));
+                if steps != 0 {
+                    state.zoom_icons(steps);
+                }
                 return glib::Propagation::Stop;
             }
-            if let Some(state) = scroll_state.upgrade() {
-                state
-                    .horizontal_scroll_generation
-                    .set(state.horizontal_scroll_generation.get().wrapping_add(1));
-            }
+            scroll_accumulator.set(0.0);
             glib::Propagation::Proceed
         });
         state.overlay.add_controller(scroll_input);
+
+        let zoom_keys = gtk::EventControllerKey::new();
+        zoom_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let zoom_state = Rc::downgrade(&state);
+        zoom_keys.connect_key_pressed(move |controller, key, _, modifiers| {
+            if !modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                || modifiers.intersects(
+                    gtk::gdk::ModifierType::ALT_MASK | gtk::gdk::ModifierType::SUPER_MASK,
+                )
+            {
+                return glib::Propagation::Proceed;
+            }
+            if controller
+                .widget()
+                .and_then(|widget| widget.root())
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>())
+            {
+                return glib::Propagation::Proceed;
+            }
+            let Some(state) = zoom_state.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            match key {
+                gtk::gdk::Key::plus | gtk::gdk::Key::equal | gtk::gdk::Key::KP_Add => {
+                    state.zoom_icons(1);
+                }
+                gtk::gdk::Key::minus | gtk::gdk::Key::underscore | gtk::gdk::Key::KP_Subtract => {
+                    state.zoom_icons(-1);
+                }
+                gtk::gdk::Key::_0 | gtk::gdk::Key::KP_0 => {
+                    state.reset_icon_zoom();
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        state.overlay.add_controller(zoom_keys);
 
         let weak_state = Rc::downgrade(&state);
         state.location_entry.connect_activate(move |_| {
@@ -588,6 +635,65 @@ impl BrowserView {
 
     pub(super) fn set_pin_handler(&self, handler: PinHandler) {
         self.state.pin_handler.replace(Some(handler));
+    }
+
+    /// Type-to-jump: buffer printable characters briefly and jump to the next
+    /// matching item name in the active directory across Columns, Grid, and Explorer.
+    pub(super) fn type_to_jump(&self, ch: char) -> bool {
+        if !ch.is_alphanumeric() && !matches!(ch, '.' | '-' | '_') {
+            return false;
+        }
+        let Some(depth) = self.state.browser.active_depth() else {
+            return false;
+        };
+        let Some(entries) = self.state.browser.column_entries(depth) else {
+            return false;
+        };
+        if entries.is_empty() {
+            return false;
+        }
+        if let Some(timer) = self.state.type_jump_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        let query = {
+            let mut buffer = self.state.type_jump_buffer.borrow_mut();
+            for lower in ch.to_lowercase() {
+                buffer.push(lower);
+            }
+            buffer.clone()
+        };
+        let buffer_for_clear = self.state.type_jump_buffer.clone();
+        let timer_for_clear = self.state.type_jump_timer.clone();
+        let timer = glib::timeout_add_local_once(Duration::from_millis(800), move || {
+            buffer_for_clear.borrow_mut().clear();
+            timer_for_clear.borrow_mut().take();
+        });
+        self.state.type_jump_timer.replace(Some(timer));
+
+        let current = self.state.browser.active_child_position(depth).unwrap_or(0);
+        let start = if query.chars().count() == 1 {
+            (current + 1) % entries.len()
+        } else {
+            current.min(entries.len() - 1)
+        };
+        let matched = (0..entries.len()).find_map(|offset| {
+            let idx = (start + offset) % entries.len();
+            entries[idx]
+                .display_name
+                .to_lowercase()
+                .starts_with(&query)
+                .then_some(idx)
+        });
+        if let Some(idx) = matched {
+            self.state.browser.select(depth, idx);
+            self.state
+                .mode_views
+                .borrow()
+                .scroll_to_source_position(depth, idx);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn set_operation_provider(&self, provider: Rc<dyn OperationProvider>) {
@@ -786,6 +892,14 @@ impl BrowserView {
         self.state.notify_density_change();
     }
 
+    pub(super) fn zoom_icons(&self, steps: i32) {
+        self.state.zoom_icons(steps);
+    }
+
+    pub(super) fn reset_icon_zoom(&self) {
+        self.state.reset_icon_zoom();
+    }
+
     pub fn step_density(&self, direction: i32) {
         self.state.mode_views.borrow_mut().step_zoom(direction);
         let density = self.state.mode_views.borrow().density();
@@ -798,6 +912,7 @@ impl BrowserView {
         self.state.notify_density_change();
     }
 
+    #[cfg(test)]
     pub fn reset_density(&self) {
         self.state.mode_views.borrow_mut().reset_zoom();
         self.state.overlay.remove_css_class("density-compact");
@@ -1248,6 +1363,71 @@ impl ViewState {
                 BrowserDensity::Airy => "Airy".to_string(),
                 BrowserDensity::Compact => "Compact".to_string(),
             },
+        }
+    }
+
+    fn zoom_icons(&self, steps: i32) {
+        if self.mode_views.borrow().mode() == BrowserMode::Columns {
+            let size = super::browser_modes::stepped_icon_size(
+                &super::browser_modes::LIST_ICON_SIZES,
+                self.list_icon_size.get(),
+                steps,
+            );
+            self.list_icon_size.set(size);
+            self.refresh_column_icon_size(size);
+            self.mode_views.borrow().set_list_icon_size(size);
+        } else {
+            self.mode_views.borrow().zoom_icons(steps);
+            if self.mode_views.borrow().mode() == BrowserMode::Explorer {
+                self.refresh_column_icon_size(self.list_icon_size.get());
+            }
+        }
+        self.notify_density_change();
+    }
+
+    fn reset_icon_zoom(&self) {
+        if self.mode_views.borrow().mode() == BrowserMode::Columns {
+            let size = super::browser_modes::DEFAULT_LIST_ICON_SIZE;
+            self.list_icon_size.set(size);
+            self.refresh_column_icon_size(size);
+            self.mode_views.borrow().set_list_icon_size(size);
+        } else {
+            self.mode_views.borrow().reset_icon_zoom();
+            if self.mode_views.borrow().mode() == BrowserMode::Explorer {
+                self.refresh_column_icon_size(self.list_icon_size.get());
+            }
+        }
+        self.notify_density_change();
+    }
+
+    fn refresh_column_icon_size(&self, size: i32) {
+        for (depth, column) in self.columns.borrow().iter().enumerate() {
+            for bound in column.bound_rows.borrow().iter() {
+                let (Some(item), Some(row)) = (bound.item.upgrade(), bound.row.upgrade()) else {
+                    continue;
+                };
+                let Some(icon) = row.first_child().and_downcast::<gtk::Image>() else {
+                    continue;
+                };
+                let Some(position) = source_position_for_filtered(
+                    &column.model,
+                    &column.filtered_model,
+                    item.position(),
+                ) else {
+                    continue;
+                };
+                let Some(entry) = self.browser.entry_at(depth, position) else {
+                    continue;
+                };
+                super::thumbnail::set_thumbnail_or_icon(
+                    &icon,
+                    &entry,
+                    entry_icon(&entry),
+                    size,
+                    size,
+                );
+                icon.set_opacity(if entry.is_directory() { 1.0 } else { 0.72 });
+            }
         }
     }
 
@@ -2670,10 +2850,10 @@ impl ViewState {
         let open = properties_action(crate::assets::icons::EXTERNAL_LINK, "Open");
         let rename = properties_action(crate::assets::icons::PENCIL, "Rename");
         rename.set_sensitive(entry.is_some());
-        let pin = properties_action(crate::assets::icons::PIN, "Pin");
-        if is_directory {
+        let pin = properties_action(crate::assets::icons::PIN, "Add to Favorites");
+        if is_directory && !is_trash_location(&location) {
             pin.set_sensitive(true);
-            pin.set_tooltip_text(Some("Pin this folder to sidebar"));
+            pin.set_tooltip_text(Some("Add this folder to Favorites in the sidebar"));
             let weak = Rc::downgrade(self);
             let pin_loc = location.clone();
             let pin_name = name.clone();
@@ -2683,14 +2863,14 @@ impl ViewState {
                     && let Some(handler) = state.pin_handler.borrow().as_ref()
                 {
                     handler(pin_loc.clone(), pin_name.clone());
-                    btn.set_label("Pinned");
+                    btn.set_label("Added");
                     btn.set_sensitive(false);
                     pinned_text.set_text("Yes");
                 }
             });
         } else {
             pin.set_sensitive(false);
-            pin.set_tooltip_text(Some("Only folders can be pinned to sidebar"));
+            pin.set_tooltip_text(Some("Only folders can be added to Favorites"));
         }
         let copy_path = properties_action(crate::assets::icons::COPY, "Copy path");
         actions.append(&open);
@@ -4224,12 +4404,27 @@ impl ViewState {
                         .is_some_and(|state| state.cut_locations.borrow().contains(&entry.location))
                 }),
             );
+            let icon_size = state
+                .as_ref()
+                .map_or(super::browser_modes::DEFAULT_LIST_ICON_SIZE, |state| {
+                    state.list_icon_size.get()
+                });
             if let Some(entry) = entry.as_ref() {
-                super::thumbnail::set_thumbnail_or_icon(&icon, entry, entry_icon(entry), 17, 17);
+                super::thumbnail::set_thumbnail_or_icon(
+                    &icon,
+                    entry,
+                    entry_icon(entry),
+                    icon_size,
+                    icon_size,
+                );
                 icon.set_opacity(if entry.is_directory() { 1.0 } else { 0.72 });
                 chevron.set_visible(entry.is_directory());
             } else {
-                super::thumbnail::show_fallback_icon(&icon, crate::assets::icons::DOCUMENTS, 17);
+                super::thumbnail::show_fallback_icon(
+                    &icon,
+                    crate::assets::icons::DOCUMENTS,
+                    icon_size,
+                );
                 icon.set_opacity(0.72);
                 chevron.set_visible(false);
             }
@@ -5159,6 +5354,8 @@ pub(super) fn install_folder_context_menu(
         .build();
     popover.add_css_class("folder-context-popover");
 
+    let add_favorite =
+        item_context_option(crate::assets::icons::PIN, "Add Current Folder to Favorites", "");
     let new_folder =
         item_context_option(crate::assets::icons::FOLDER, "New Folder", "Ctrl+Shift+N");
     let new_file = item_context_option(crate::assets::icons::DOCUMENTS, "New File…", "Ctrl+Alt+N");
@@ -5175,6 +5372,9 @@ pub(super) fn install_folder_context_menu(
         item_context_option(crate::assets::icons::TERMINAL, "Open in Terminal", "F4");
     let copy_location = item_context_option(crate::assets::icons::COPY, "Copy location", "");
     let properties = item_context_option(crate::assets::icons::INFO, "Properties", "Alt+Enter");
+    add_favorite.set_visible(!is_trash_location(&location));
+    content.append(&add_favorite);
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     content.append(&new_folder);
     content.append(&new_file);
     content.append(&paste);
@@ -5186,6 +5386,19 @@ pub(super) fn install_folder_context_menu(
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     content.append(&properties);
 
+    let weak_fav = Rc::downgrade(state);
+    let favorite_location = location.clone();
+    let favorite_popover = popover.downgrade();
+    add_favorite.connect_clicked(move |_| {
+        if let Some(popover) = favorite_popover.upgrade() {
+            popover.popdown();
+        }
+        if let Some(state) = weak_fav.upgrade()
+            && let Some(handler) = state.pin_handler.borrow().as_ref()
+        {
+            handler(favorite_location.clone(), favorite_location.display_name());
+        }
+    });
     let weak_undo = Rc::downgrade(state);
     let undo_popover = popover.downgrade();
     undo.connect_clicked(move |_| {
@@ -5432,10 +5645,6 @@ pub(super) fn install_folder_context_menu(
 pub(super) type ContextPickPosition = Rc<dyn Fn(&gtk::Widget) -> Option<u32>>;
 pub(super) type ContextSourcePosition = Rc<dyn Fn(u32) -> Option<usize>>;
 
-#[expect(
-    deprecated,
-    reason = "GTK 4.10 app chooser replacement is not available in the supported runtime"
-)]
 pub(super) fn install_item_context_menu(
     state: &Rc<ViewState>,
     widget: &gtk::Widget,
@@ -5527,7 +5736,7 @@ pub(super) fn install_item_context_menu(
     let compress = item_context_option(crate::assets::icons::FILE_ARCHIVE, "Compress…", "");
     let restore = item_context_option(crate::assets::icons::FOLDER, "Restore", "");
     restore.set_visible(in_trash);
-    let pin = item_context_option(crate::assets::icons::PIN, "Pin to sidebar", "");
+    let pin = item_context_option(crate::assets::icons::PIN, "Add to Favorites", "");
     let copy_path = item_context_option(crate::assets::icons::COPY, "Copy path", "Ctrl+Shift+C");
     let copy_name = item_context_option(crate::assets::icons::COPY, "Copy filename", "");
     let move_to = item_context_option(crate::assets::icons::FOLDER, "Move to…", "");
@@ -5577,6 +5786,7 @@ pub(super) fn install_item_context_menu(
     content.append(&single);
 
     let multiple = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let pin_multiple = item_context_option(crate::assets::icons::PIN, "Add to Favorites", "");
     let restore_multiple = item_context_option(crate::assets::icons::FOLDER, "Restore items", "");
     restore_multiple.set_visible(in_trash);
     let copy_paths = item_context_option(crate::assets::icons::COPY, "Copy locations", "");
@@ -5597,6 +5807,7 @@ pub(super) fn install_item_context_menu(
     let trash_multiple =
         item_context_danger_option(crate::assets::icons::TRASH, delete_label, "Del");
     trash_multiple.add_css_class("danger");
+    multiple.append(&pin_multiple);
     multiple.append(&restore_multiple);
     multiple.append(&cut_multiple);
     multiple.append(&copy_clipboard_multiple);
@@ -5711,6 +5922,7 @@ pub(super) fn install_item_context_menu(
     let open_with_target = target.clone();
     let open_with_popover = popover.downgrade();
     let chooser_parent_widget = widget.downgrade();
+    let open_with_state = Rc::downgrade(state);
     open_with.connect_clicked(move |_| {
         if let Some(popover) = open_with_popover.upgrade() {
             popover.popdown();
@@ -5721,29 +5933,24 @@ pub(super) fn install_item_context_menu(
         let Some(path) = entry.location.native_path() else {
             return;
         };
-        let file = gio::File::for_path(path);
-        let Some(window) = chooser_parent_widget
-            .upgrade()
-            .and_then(|parent| parent.root())
-            .and_downcast::<gtk::Window>()
-        else {
+        let Some(parent) = chooser_parent_widget.upgrade() else {
             return;
         };
-        let dialog = app_chooser::dialog(&window, &file);
-        let dialog_file = file.clone();
-        dialog.connect_response(move |dialog, response| {
-            if response == gtk::ResponseType::Accept
-                && let Some(app) = dialog.app_info()
-                && let Err(error) = app.launch(
-                    std::slice::from_ref(&dialog_file),
-                    None::<&gio::AppLaunchContext>,
-                )
-            {
-                tracing::warn!(%error, "unable to launch selected application");
-            }
-            dialog.close();
-        });
-        dialog.present();
+        let file = gio::File::for_path(path);
+        let content_type = gio::content_type_guess(Some(path), None).0;
+        let weak_error_state = open_with_state.clone();
+        super::app_picker::present(
+            &parent,
+            &file,
+            content_type.as_str(),
+            Rc::new(move |message| {
+                if let Some(state) = weak_error_state.upgrade() {
+                    show_error_dialog(&state.overlay, "Unable to open file", &message);
+                } else {
+                    tracing::warn!(%message, "unable to open file with selected application");
+                }
+            }),
+        );
     });
     let weak = Rc::downgrade(state);
     let preview_target = target.clone();
@@ -5759,6 +5966,25 @@ pub(super) fn install_item_context_menu(
             && !entry.is_directory()
         {
             state.browser.preview(depth, position);
+        }
+    });
+    let weak_pin_multi = Rc::downgrade(state);
+    let pin_multiple_popover = popover.downgrade();
+    pin_multiple.connect_clicked(move |_| {
+        if let Some(popover) = pin_multiple_popover.upgrade() {
+            popover.popdown();
+        }
+        if let Some(state) = weak_pin_multi.upgrade()
+            && let Some(handler) = state.pin_handler.borrow().as_ref()
+        {
+            for entry in state
+                .browser
+                .selected_entries()
+                .into_iter()
+                .filter(|entry| entry.is_directory() && !is_trash_location(&entry.location))
+            {
+                handler(entry.location.clone(), entry.display_name.clone());
+            }
         }
     });
     let weak = Rc::downgrade(state);
@@ -6027,6 +6253,7 @@ pub(super) fn install_item_context_menu(
         let compress = compress.clone();
         let compress_multiple = compress_multiple.clone();
         let pin = pin.clone();
+        let pin_multiple = pin_multiple.clone();
         let paste_folder = paste_folder.clone();
         let duplicate = duplicate.clone();
         let open_terminal = open_terminal.clone();
@@ -6172,6 +6399,13 @@ pub(super) fn install_item_context_menu(
             );
             pin.set_visible(
                 options.pin && entry.is_directory() && !is_trash_location(&entry.location),
+            );
+            pin_multiple.set_visible(
+                options.pin
+                    && !in_trash
+                    && entries
+                        .iter()
+                        .any(|entry| entry.is_directory() && !is_trash_location(&entry.location)),
             );
             paste_folder.set_visible(entry.is_directory() && !in_trash);
             paste_folder.set_sensitive(clipboard_has_files());
@@ -7669,7 +7903,7 @@ pub(super) fn rename_stem_end(name: &str) -> i32 {
     name[..end].chars().count().min(i32::MAX as usize) as i32
 }
 
-mod entry_row {
+pub(super) mod entry_row {
     use std::cell::{Cell, RefCell};
 
     use gtk::glib::{self, subclass::prelude::*};
@@ -7723,6 +7957,10 @@ mod entry_row {
 
         pub fn is_directory(&self) -> bool {
             matches!(self.imp().kind.get(), 0 | 1)
+        }
+
+        pub fn placeholder() -> Self {
+            glib::Object::new()
         }
     }
 }

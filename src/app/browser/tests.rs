@@ -463,6 +463,7 @@ fn transfer_item_success_is_nonterminal_and_partial_errors_finish_once() {
             request_id: event_id,
             source,
             move_source,
+            target: None,
         });
     }
     assert_eq!(browser.current_operation.get(), Some(request_id));
@@ -549,6 +550,7 @@ fn cancellation_rejects_late_outcomes_and_handles_rename_and_create() {
         request_id,
         source,
         move_source: true,
+        target: None,
     });
     emit(OperationEvent::Failed {
         request_id,
@@ -1667,4 +1669,235 @@ fn test_invert_selection_flips_selected_items() {
 
     browser.invert_selection(0);
     assert_eq!(browser.selected_positions(0), vec![1, 3]);
+}
+
+#[derive(Default)]
+struct UndoRecordingOps {
+    callbacks: RefCell<Vec<(OperationRequestId, Rc<dyn Fn(OperationEvent)>)>>,
+    deletes: RefCell<Vec<(Vec<Location>, bool)>>,
+    restores: RefCell<Vec<Vec<Location>>>,
+    pastes: RefCell<Vec<(Location, Vec<Location>, Vec<Option<String>>, bool)>>,
+}
+
+impl UndoRecordingOps {
+    fn callback(&self, index: usize) -> (OperationRequestId, Rc<dyn Fn(OperationEvent)>) {
+        self.callbacks.borrow()[index].clone()
+    }
+}
+
+impl OperationProvider for UndoRecordingOps {
+    fn rename(&self, request: RenameRequest, emit: Rc<dyn Fn(OperationEvent)>) -> LoadHandle {
+        self.callbacks.borrow_mut().push((request.id, emit));
+        LoadHandle::new(|| {})
+    }
+
+    fn create_directory(
+        &self,
+        request: CreateDirectoryRequest,
+        emit: Rc<dyn Fn(OperationEvent)>,
+    ) -> LoadHandle {
+        self.callbacks.borrow_mut().push((request.id, emit));
+        LoadHandle::new(|| {})
+    }
+
+    fn create_file(
+        &self,
+        request: CreateFileRequest,
+        emit: Rc<dyn Fn(OperationEvent)>,
+    ) -> LoadHandle {
+        self.callbacks.borrow_mut().push((request.id, emit));
+        LoadHandle::new(|| {})
+    }
+
+    fn paste(&self, request: PasteRequest, emit: Rc<dyn Fn(OperationEvent)>) -> LoadHandle {
+        self.pastes.borrow_mut().push((
+            request.destination,
+            request.sources,
+            request.target_names,
+            request.move_sources,
+        ));
+        self.callbacks.borrow_mut().push((request.id, emit));
+        LoadHandle::new(|| {})
+    }
+
+    fn delete(&self, request: DeleteRequest, emit: Rc<dyn Fn(OperationEvent)>) -> LoadHandle {
+        self.deletes.borrow_mut().push((
+            request
+                .entries
+                .into_iter()
+                .map(|e| e.location.clone())
+                .collect(),
+            request.permanent,
+        ));
+        self.callbacks.borrow_mut().push((request.id, emit));
+        LoadHandle::new(|| {})
+    }
+
+    fn restore(&self, request: RestoreRequest, emit: Rc<dyn Fn(OperationEvent)>) -> LoadHandle {
+        self.restores.borrow_mut().push(
+            request
+                .entries
+                .into_iter()
+                .map(|e| e.location.clone())
+                .collect(),
+        );
+        self.callbacks.borrow_mut().push((request.id, emit));
+        LoadHandle::new(|| {})
+    }
+
+    fn extract_archive(
+        &self,
+        request: ExtractArchiveRequest,
+        emit: Rc<dyn Fn(OperationEvent)>,
+    ) -> LoadHandle {
+        self.callbacks.borrow_mut().push((request.id, emit));
+        LoadHandle::new(|| {})
+    }
+
+    fn compress_archive(
+        &self,
+        request: CompressArchiveRequest,
+        emit: Rc<dyn Fn(OperationEvent)>,
+    ) -> LoadHandle {
+        self.callbacks.borrow_mut().push((request.id, emit));
+        LoadHandle::new(|| {})
+    }
+}
+
+#[test]
+fn undo_create_trashes_created_folder_without_repushing_trash_undo() {
+    let browser = Browser::new(Rc::new(FakeFileSource));
+    let ops = Rc::new(UndoRecordingOps::default());
+    browser.set_operation_provider(ops.clone());
+
+    browser.create_directory(Location::local("/fixture"), "new-dir".into());
+    let (create_id, emit) = ops.callback(0);
+    emit(OperationEvent::Created {
+        request_id: create_id,
+    });
+    assert!(browser.can_undo());
+
+    let description = browser.undo_last().expect("undo create description");
+    assert!(description.contains("new-dir"));
+    assert_eq!(
+        *ops.deletes.borrow(),
+        vec![(vec![Location::local("/fixture/new-dir")], false)]
+    );
+
+    // Completing the trash emitted by undo must not re-push a Trash undo entry.
+    let (trash_id, emit) = ops.callback(1);
+    emit(OperationEvent::Trashed {
+        request_id: trash_id,
+        entries: vec![test_entry("new-dir")],
+    });
+    emit(OperationEvent::Deleted {
+        request_id: trash_id,
+        locations: vec![Location::local("/fixture/new-dir")],
+    });
+    assert!(!browser.can_undo());
+}
+
+#[test]
+fn undo_duplicate_trashes_created_copies() {
+    let browser = Browser::new(Rc::new(FakeFileSource));
+    let ops = Rc::new(UndoRecordingOps::default());
+    browser.set_operation_provider(ops.clone());
+
+    browser.duplicate_transfer(
+        Location::local("/fixture"),
+        vec![Location::local("/fixture/a.txt")],
+        vec![Some("a (copy).txt".into())],
+    );
+    let (dup_id, emit) = ops.callback(0);
+    emit(OperationEvent::Pasted { request_id: dup_id });
+    assert!(browser.can_undo());
+
+    let description = browser.undo_last().expect("undo duplicate description");
+    assert!(description.contains("a (copy).txt"));
+    assert_eq!(
+        *ops.deletes.borrow(),
+        vec![(vec![Location::local("/fixture/a (copy).txt")], false)]
+    );
+}
+
+#[test]
+fn undo_move_tracks_only_moved_items_and_renamed_target() {
+    let browser = Browser::new(Rc::new(FakeFileSource));
+    let ops = Rc::new(UndoRecordingOps::default());
+    browser.set_operation_provider(ops.clone());
+
+    let first = Location::local("/src/alpha.txt");
+    let skipped = Location::local("/src/beta.txt");
+    let renamed_dest = Location::local("/dst/alpha (copy).txt");
+
+    browser.transfer(
+        Location::local("/dst"),
+        vec![first.clone(), skipped],
+        vec![None, None],
+        true,
+        false,
+    );
+    let (move_id, emit) = ops.callback(0);
+    // Only alpha.txt completed, and conflict resolution renamed it to "alpha (copy).txt".
+    emit(OperationEvent::TransferItemCompleted {
+        request_id: move_id,
+        source: first.clone(),
+        move_source: true,
+        target: Some(renamed_dest.clone()),
+    });
+    emit(OperationEvent::TransferCompletedWithErrors {
+        request_id: move_id,
+        message: "1 conflicts skipped".into(),
+    });
+    assert!(browser.can_undo());
+
+    let description = browser.undo_last().expect("undo move description");
+    assert!(description.contains("alpha.txt"));
+    let pastes = ops.pastes.borrow();
+    assert_eq!(pastes.len(), 2);
+    assert_eq!(pastes[1].0, Location::local("/src"));
+    assert_eq!(pastes[1].1, vec![renamed_dest]);
+    assert_eq!(pastes[1].2, vec![Some("alpha.txt".into())]);
+    assert!(pastes[1].3);
+}
+
+#[test]
+fn undo_trash_restores_resolved_trash_entries() {
+    let browser = Browser::new(Rc::new(FakeFileSource));
+    let ops = Rc::new(UndoRecordingOps::default());
+    browser.set_operation_provider(ops.clone());
+
+    let original = test_entry("notes.md");
+    let trashed = crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
+        location: Location::uri("trash:///notes.md"),
+        native_name: OsString::from("notes.md"),
+        display_name: "notes.md".into(),
+        kind: EntryKind::File,
+        size: MetadataValue::Known(100),
+        modified_unix_seconds: MetadataValue::Known(1_700_000_000),
+        music_tags: None,
+        trash_info: Some(Box::new(crate::model::TrashInfo {
+            original_path: "/fixture/notes.md".into(),
+            deletion_date: Some("2026-12-30T10:00:00".into()),
+        })),
+    }));
+
+    browser.delete(vec![original], false);
+    let (trash_id, emit) = ops.callback(0);
+    emit(OperationEvent::Trashed {
+        request_id: trash_id,
+        entries: vec![trashed],
+    });
+    emit(OperationEvent::Deleted {
+        request_id: trash_id,
+        locations: vec![Location::local("/fixture/notes.md")],
+    });
+    assert!(browser.can_undo());
+
+    let description = browser.undo_last().expect("undo trash description");
+    assert!(description.contains("notes.md"));
+    assert_eq!(
+        *ops.restores.borrow(),
+        vec![vec![Location::uri("trash:///notes.md")]]
+    );
 }
