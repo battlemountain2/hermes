@@ -27,7 +27,7 @@ No application installation, desktop-provider change, release or restart occurs
 in that command. Rust native development libraries and the isolated test tools
 are prerequisites; see the CI dependency list and [test isolation](test-isolation.md).
 
-The dependency refresh includes calamine 0.38 and ZIP 9 to resolve advisory
+The dependency refresh includes calamine 0.39 and ZIP 9 to resolve advisory
 findings in the old Office/archive graph. The license inventory includes actual
 license files; metadata warnings still require review rather than implying legal
 certification. Software/security advisories may change after the recorded pass.

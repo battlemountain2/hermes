@@ -11,7 +11,7 @@ categories = ["filesystem", "gui"]
 
 [dependencies]
 cairo-rs = { version = "0.21.5", features = ["pdf", "png"] }
-calamine = "0.38.0"
+calamine = "0.39.0"
 csv = "1.4.0"
 fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.1" }
 gdk-pixbuf = "0.21.5"
