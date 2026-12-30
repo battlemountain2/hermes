@@ -109,8 +109,9 @@ fn grouped_grid_tiles_open_the_file_menu_and_request_a_preview() {
     assert_eq!(first.len(), 1, "the first arrow press selects");
     assert_eq!(first[0].display_name, "Folder");
 
+    // Checked before the next frame: GTK 4.14 closes a menu that does not fit
+    // the small test screen while laying it out.
     right_click(tile.upcast_ref());
-    pump();
     let open_menus: Vec<_> = descendants(&view.widget())
         .into_iter()
         .filter(|widget| widget.is::<gtk::Popover>() && widget.is_visible())
