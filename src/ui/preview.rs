@@ -50,6 +50,7 @@ struct PreviewState {
     media: RefCell<Option<media::MediaPreview>>,
     audio: RefCell<Option<audio::AudioPreview>>,
     audio_play_handler: RefCell<Option<Rc<dyn Fn()>>>,
+    close_handler: RefCell<Option<Rc<dyn Fn()>>>,
     image: RefCell<Option<image::ImagePreview>>,
     pdf: RefCell<Option<pdf_fullscreen::PdfFullscreen>>,
     split: RefCell<Option<gtk::Paned>>,
@@ -145,6 +146,7 @@ impl PreviewDrawer {
             media: RefCell::new(None),
             audio: RefCell::new(None),
             audio_play_handler: RefCell::new(None),
+            close_handler: RefCell::new(None),
             image: RefCell::new(None),
             pdf: RefCell::new(None),
             split: RefCell::new(None),
@@ -249,6 +251,10 @@ impl PreviewDrawer {
         self.state.show(entry);
     }
 
+    pub fn set_close_handler(&self, handler: Rc<dyn Fn()>) {
+        self.state.close_handler.replace(Some(handler));
+    }
+
     pub fn set_audio_play_handler(&self, handler: Rc<dyn Fn()>) {
         self.state.audio_play_handler.replace(Some(handler));
     }
@@ -261,6 +267,12 @@ impl PreviewDrawer {
 
     pub fn close(&self) {
         self.state.close();
+    }
+
+    /// Programmatic close (Quick Look opened, tab switch): does not clear
+    /// the user's preview-pane preference.
+    pub fn close_silent(&self) {
+        self.state.clone().close_inner(false);
     }
 
     pub fn toggle(&self, entry: Option<FileEntry>) {
@@ -349,7 +361,11 @@ impl PreviewState {
     }
 
     fn close(self: &Rc<Self>) {
-        self.opened.set(false);
+        self.clone().close_inner(true);
+    }
+
+    fn close_inner(self: &Rc<Self>, notify: bool) {
+        let was_open = self.opened.replace(false);
         self.animating.set(false);
         self.animation_generation
             .set(self.animation_generation.get().saturating_add(1));
@@ -363,6 +379,12 @@ impl PreviewState {
             split.set_position(split.width());
         }
         self.pane.set_size_request(MIN_WIDTH, -1);
+        if notify && was_open {
+            let handler = self.close_handler.borrow().clone();
+            if let Some(handler) = handler {
+                handler();
+            }
+        }
     }
 
     fn load(self: &Rc<Self>, entry: FileEntry, pdf_page: i32) {

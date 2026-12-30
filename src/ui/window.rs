@@ -25,7 +25,7 @@ use super::{
     browser_modes::{BrowserDensity, BrowserMode},
     motion::{animations_enabled, emphasized_deceleration},
     preview::PreviewDrawer,
-    quick_look::{self, matcha_session},
+    quick_look::{self},
     search::SearchDialog,
     theme::ThemeManager,
     trails::TabBar,
@@ -87,6 +87,21 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
     let controller = browser.browser();
     controller.set_preferences(initial_view.preferences);
     let preview = PreviewDrawer::new(Rc::new(LocalPreviewProvider));
+    // Optional third pane: when enabled the preview follows the selection
+    // (files and folders); when disabled nothing auto-opens it.
+    let preview_enabled = Rc::new(Cell::new(initial_view.preview_open));
+    let preview_toggle = gtk::ToggleButton::builder()
+        .active(initial_view.preview_open)
+        .tooltip_text("Preview pane · Ctrl+Shift+P")
+        .build();
+    preview_toggle.set_child(Some(&crate::assets::primary_icon(
+        crate::assets::icons::PANEL_RIGHT,
+        20,
+    )));
+    preview_toggle.add_css_class("header-action");
+    // Guards connect_toggled against programmatic sync (tab switch, Quick
+    // Look fallback, drawer close) so only user toggles persist state.
+    let preview_syncing = Rc::new(Cell::new(false));
     let music_player = super::music::MusicPlayer::for_application(application);
     install_audio_playback_coordination(&window, &preview, music_player.controller());
     let activated_music = music_player.clone();
@@ -101,6 +116,9 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
         true
     }));
     let preview_for_selection = preview.clone();
+    let preview_enabled_for_selection = preview_enabled.clone();
+    let preview_toggle_for_selection = preview_toggle.downgrade();
+    let preview_syncing_for_selection = preview_syncing.clone();
     let weak_controller = Rc::downgrade(&controller);
     let observed_trails = trails.clone();
     controller.observe(move |event| match event {
@@ -116,7 +134,15 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
                 tracing::warn!(%error, "unable to save active Trail");
             }
         }
-        BrowserEvent::PreviewRequested { entry } => preview_for_selection.show(entry),
+        BrowserEvent::PreviewRequested { entry } => {
+            preview_enabled_for_selection.set(true);
+            if let Some(toggle) = preview_toggle_for_selection.upgrade() {
+                preview_syncing_for_selection.set(true);
+                toggle.set_active(true);
+                preview_syncing_for_selection.set(false);
+            }
+            preview_for_selection.show(entry);
+        }
         BrowserEvent::FocusChanged {
             depth,
             position: Some(position),
@@ -125,18 +151,20 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
                 .upgrade()
                 .and_then(|browser| browser.entry_at(depth, position))
             {
-                if entry.is_directory() {
-                    if preview_for_selection.is_open() {
-                        preview_for_selection.close();
-                    }
-                } else if !quick_look::is_open() {
+                if (preview_enabled_for_selection.get() || preview_for_selection.is_open())
+                    && !quick_look::is_open()
+                {
                     // Quick Look already shows the file it moved us to.
+                    // Folders preview too: album art / folder artwork.
                     preview_for_selection.show(entry);
                 }
             }
         }
         BrowserEvent::EntriesReplaced { depth, entries } => {
-            if preview_for_selection.is_open() || entries.len() == 1 {
+            if preview_enabled_for_selection.get()
+                || preview_for_selection.is_open()
+                || entries.len() == 1
+            {
                 if let Some(entry) = entries.first().filter(|e| !e.is_directory()).cloned() {
                     if weak_controller
                         .upgrade()
@@ -178,7 +206,7 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
     let captured_browser = browser.clone();
     let captured_controller = controller.clone();
     let captured_sidebar = sidebar_toggle.clone();
-    let captured_preview = preview.clone();
+    let captured_preview_enabled = preview_enabled.clone();
     let capture_view: Rc<dyn Fn() -> TrailViewState> = Rc::new(move || TrailViewState {
         browser_mode: trail_browser_mode(captured_browser.view_mode()),
         density: trail_browser_density(captured_browser.density()),
@@ -187,7 +215,7 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
             .and_then(|depth| captured_controller.column_preferences(depth))
             .unwrap_or_default(),
         sidebar_open: captured_sidebar.is_active(),
-        preview_open: captured_preview.is_open(),
+        preview_open: captured_preview_enabled.get(),
     });
     let mode_action = gio::SimpleAction::new_stateful(
         "view-mode",
@@ -216,12 +244,19 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
     let activated_browser = browser.clone();
     let activated_sidebar = sidebar_toggle.clone();
     let activated_preview = preview.clone();
+    let activated_preview_enabled = preview_enabled.clone();
+    let activated_preview_toggle = preview_toggle.clone();
+    let activated_preview_syncing = preview_syncing.clone();
     let file_workspace_toggle = music_toggle.clone();
     let activated_trails = trails.clone();
     let activated_view = capture_view.clone();
     let activate_tab: Rc<dyn Fn(Trail)> = Rc::new(move |trail| {
         file_workspace_toggle.set_active(false);
-        activated_preview.close();
+        activated_preview_enabled.set(trail.view.preview_open);
+        activated_preview_syncing.set(true);
+        activated_preview_toggle.set_active(trail.view.preview_open);
+        activated_preview_syncing.set(false);
+        activated_preview.close_silent();
         activated_browser.activate_tab(&trail);
         activated_sidebar.set_active(trail.view.sidebar_open);
         if let Err(error) = activated_trails.update_active_view(activated_view()) {
@@ -333,7 +368,7 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
     close_window.connect_clicked(move |_| closing_window.close());
     let header_actions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     header_actions.add_css_class("header-actions");
-    let quick_look = gtk::Button::builder().tooltip_text(if matcha_session() { "Quick Look · Space" } else { "Quick Look · Ctrl+Space" }).build();
+    let quick_look = gtk::Button::builder().tooltip_text("Quick Look · Space").build();
     quick_look.add_css_class("header-action");
     quick_look.set_child(Some(&crate::assets::text_icon(crate::assets::icons::EYE, 18)));
     quick_look.set_sensitive(false);
@@ -350,16 +385,64 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
     let quick_browser = controller.clone();
     let quick_preview = preview.clone();
     let quick_view = browser.clone();
+    let quick_preview_enabled = preview_enabled.clone();
+    let quick_preview_toggle = preview_toggle.clone();
+    let quick_preview_syncing = preview_syncing.clone();
     quick_look.connect_clicked(move |_| {
-        if quick_look::open(&quick_view) {
-            quick_preview.close();
+        if quick_look::is_open() {
+            quick_look::close();
+        } else if quick_look::open(&quick_view) {
+            quick_preview.close_silent();
         } else {
             quick_preview.toggle(quick_browser.focused_entry());
+            quick_preview_enabled.set(quick_preview.is_open());
+            quick_preview_syncing.set(true);
+            quick_preview_toggle.set_active(quick_preview.is_open());
+            quick_preview_syncing.set(false);
         }
     });
+
+    // Preview pane toggle (optional third pane) + Ctrl+Shift+P.
+    let toggled_preview = preview.clone();
+    let toggled_enabled = preview_enabled.clone();
+    let toggled_controller = controller.clone();
+    let toggled_trails = trails.clone();
+    let toggled_capture = capture_view.clone();
+    let toggled_syncing = preview_syncing.clone();
+    preview_toggle.connect_toggled(move |toggle| {
+        if toggled_syncing.get() {
+            return;
+        }
+        toggled_enabled.set(toggle.is_active());
+        if toggle.is_active() {
+            if let Some(entry) = toggled_controller.focused_entry() {
+                toggled_preview.show(entry);
+            }
+        } else {
+            toggled_preview.close();
+        }
+        if let Err(error) = toggled_trails.update_active_view(toggled_capture()) {
+            tracing::warn!(%error, "unable to save Trail preview state");
+        }
+    });
+    let preview_pane_action = gio::SimpleAction::new("preview-pane", None);
+    let action_toggle = preview_toggle.clone();
+    preview_pane_action.connect_activate(move |_, _| {
+        action_toggle.set_active(!action_toggle.is_active());
+    });
+    window.add_action(&preview_pane_action);
+    application.set_accels_for_action("win.preview-pane", &["<Control><Shift>p"]);
+    // Closing the drawer from its own header syncs the toggle back off.
+    let closed_enabled = preview_enabled.clone();
+    let closed_toggle = preview_toggle.clone();
+    preview.set_close_handler(Rc::new(move || {
+        closed_enabled.set(false);
+        closed_toggle.set_active(false);
+    }));
     let quick_action = quick_look.clone();
     music_toggle.connect_toggled(move |toggle| quick_action.set_visible(!toggle.is_active()));
     header_actions.append(&quick_look);
+    header_actions.append(&preview_toggle);
     header_actions.append(&search_button);
     header_actions.append(&tab_bar.new_button());
     header_actions.append(&appearance);
@@ -651,6 +734,9 @@ pub fn present_location(application: &gtk::Application, location: Option<PathBuf
         &browser,
         &sidebar_toggle,
         &preview,
+        &preview_enabled,
+        &preview_toggle,
+        &preview_syncing,
         trails.clone(),
         capture_view,
     );
@@ -818,6 +904,9 @@ fn install_keyboard_navigation(
     view: &BrowserView,
     sidebar_toggle: &gtk::ToggleButton,
     preview: &PreviewDrawer,
+    preview_enabled: &Rc<Cell<bool>>,
+    preview_toggle: &gtk::ToggleButton,
+    preview_syncing: &Rc<Cell<bool>>,
     trails: Rc<Trails>,
     capture_view: Rc<dyn Fn() -> TrailViewState>,
 ) {
@@ -826,6 +915,9 @@ fn install_keyboard_navigation(
     let view = view.clone();
     let sidebar_toggle = sidebar_toggle.clone();
     let preview = preview.clone();
+    let preview_enabled = preview_enabled.clone();
+    let preview_toggle = preview_toggle.clone();
+    let preview_syncing = preview_syncing.clone();
     let dialog_parent = window.clone();
     let weak_browser = Rc::downgrade(&view.browser());
     keys.connect_key_pressed(move |_, key, _, modifiers| {
@@ -942,17 +1034,43 @@ fn install_keyboard_navigation(
         if key == gtk::gdk::Key::Delete && !view.filter_has_focus() && view.confirm_delete(shift) {
             return glib::Propagation::Stop;
         }
-        // Route local selections to Quick Look without stealing Space from editors.
+        // Spacebar Quick Look everywhere, without stealing Space from editors.
+        // Space again closes it. Falls back to the preview pane when the
+        // Matcha Quick Look engine is not installed.
         if key == gtk::gdk::Key::space && !alt && !shift && !view.filter_has_focus()
             && !modifiers.contains(gtk::gdk::ModifierType::SUPER_MASK)
             && !gtk::prelude::RootExt::focus(&dialog_parent).is_some_and(|focus|
-                focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>())
+                focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>()
+                    || focus.is::<gtk::Button>() || focus.is::<gtk::ToggleButton>()
+                    || focus.is::<gtk::CheckButton>() || focus.is::<gtk::Switch>()
+                    || focus.is::<gtk::Scale>())
         {
-            if (control || matcha_session()) && quick_look::open(&view) {
-                preview.close();
+            if quick_look::is_open() {
+                quick_look::close();
+            } else if quick_look::open(&view) {
+                preview.close_silent();
             } else {
                 preview.toggle(browser.focused_entry());
+                preview_enabled.set(preview.is_open());
+                preview_syncing.set(true);
+                preview_toggle.set_active(preview.is_open());
+                preview_syncing.set(false);
             }
+            return glib::Propagation::Stop;
+        }
+        if matches!(key, gtk::gdk::Key::p | gtk::gdk::Key::P)
+            && !control
+            && !alt
+            && !shift
+            && !modifiers.contains(gtk::gdk::ModifierType::SUPER_MASK)
+            && !view.filter_has_focus()
+            && !gtk::prelude::RootExt::focus(&dialog_parent).is_some_and(|focus|
+                focus.is::<gtk::Editable>() || focus.is::<gtk::TextView>()
+                    || focus.is::<gtk::Button>() || focus.is::<gtk::ToggleButton>()
+                    || focus.is::<gtk::CheckButton>() || focus.is::<gtk::Switch>()
+                    || focus.is::<gtk::Scale>())
+            && view.add_focused_to_favorites()
+        {
             return glib::Propagation::Stop;
         }
         if key == gtk::gdk::Key::Escape && preview.is_open() {
@@ -1434,7 +1552,7 @@ impl SidebarState {
             zone.add_css_class("sidebar-pin-drop-zone");
             zone.set_size_request(-1, 56);
             zone.append(&crate::assets::primary_icon(crate::assets::icons::PIN, 14));
-            let label = gtk::Label::new(Some("Drop folders here to pin"));
+            let label = gtk::Label::new(Some("Drop folders here to add to Favorites"));
             label.set_xalign(0.0);
             label.set_wrap(true);
             zone.append(&label);
@@ -1442,7 +1560,7 @@ impl SidebarState {
             zone.add_css_class("sidebar-pin-insertion-zone");
             zone.set_size_request(-1, 10);
         }
-        zone.set_tooltip_text(Some("Drop folders here to add or arrange pins"));
+        zone.set_tooltip_text(Some("Drop folders here to add or arrange Favorites"));
         let drop = gtk::DropTarget::new(
             gtk::gdk::FileList::static_type(),
             gtk::gdk::DragAction::COPY,
@@ -1928,7 +2046,7 @@ impl SidebarState {
         self.install_reorder_controllers(&row, &favorite_key(&location));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
         menu.add_css_class("folder-context-menu");
-        let unpin = sidebar_context_option(crate::assets::icons::PIN, "Unpin", false);
+        let unpin = sidebar_context_option(crate::assets::icons::PIN, "Remove from Favorites", false);
         let properties = sidebar_context_option(crate::assets::icons::INFO, "Properties", false);
         menu.append(&unpin);
         menu.append(&properties);
@@ -1985,7 +2103,7 @@ impl SidebarState {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
         menu.add_css_class("folder-context-menu");
 
-        let pin = sidebar_context_option(crate::assets::icons::PIN, "Pin to sidebar", false);
+        let pin = sidebar_context_option(crate::assets::icons::PIN, "Add to Favorites", false);
         let remove = sidebar_context_option(crate::assets::icons::X, "Remove from recent", false);
         let clear = sidebar_context_option(crate::assets::icons::TRASH, "Clear all recent", true);
         clear.add_css_class("danger");

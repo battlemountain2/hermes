@@ -25,6 +25,18 @@ use crate::{
 const EXPLORER_COLUMN_WIDTHS: [i32; 4] = [600, 90, 120, 150];
 const DEFAULT_GRID_THUMBNAIL_SIZE: i32 = 64;
 const GRID_THUMBNAIL_SIZES: [i32; 8] = [48, 64, 80, 96, 128, 160, 192, 256];
+pub(super) const LIST_ICON_SIZES: [i32; 7] = [14, 18, 22, 26, 32, 40, 48];
+pub(super) const DEFAULT_LIST_ICON_SIZE: i32 = 18;
+
+pub(super) fn stepped_icon_size(sizes: &[i32], current: i32, steps: i32) -> i32 {
+    let index = sizes
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, candidate)| (i64::from(**candidate) - i64::from(current)).abs())
+        .map(|(index, _)| index as i32)
+        .unwrap_or(0);
+    sizes[(index + steps).clamp(0, sizes.len() as i32 - 1) as usize]
+}
 
 fn thumbnail_size_index(size: i32) -> usize {
     GRID_THUMBNAIL_SIZES
@@ -193,6 +205,8 @@ struct Pane {
     new_folder_placeholder: Option<gtk::StringList>,
     /// The grouped Grid overview's tiles, which sit outside `view`.
     tiles: Option<GridTiles>,
+    thumbnail_scale: Option<gtk::Scale>,
+    thumbnail_value: Option<gtk::Label>,
 }
 
 type GridTiles = Rc<RefCell<Vec<(Location, glib::WeakRef<gtk::ToggleButton>)>>>;
@@ -213,6 +227,7 @@ pub struct ModeViews {
     mode: BrowserMode,
     density: BrowserDensity,
     grid_thumbnail_size: Rc<Cell<i32>>,
+    list_icon_size: Rc<Cell<i32>>,
 }
 
 impl ModeViews {
@@ -232,7 +247,8 @@ impl ModeViews {
         presentation.transfer_handler = self.transfer_handler.clone();
         presentation.cut_locations = self.cut_locations.clone();
         presentation.context_state.replace(self.context_state.borrow().clone());
-        presentation.grid_thumbnail_size.set(self.grid_thumbnail_size.get());
+        presentation.grid_thumbnail_size = self.grid_thumbnail_size.clone();
+        presentation.list_icon_size = self.list_icon_size.clone();
         presentation.mode = self.mode;
         presentation.set_density(self.density);
         presentation.stack.set_visible_child_name(match self.mode {
@@ -299,6 +315,7 @@ impl ModeViews {
             mode: BrowserMode::Columns,
             density: BrowserDensity::Compact,
             grid_thumbnail_size: Rc::new(Cell::new(DEFAULT_GRID_THUMBNAIL_SIZE)),
+            list_icon_size: Rc::new(Cell::new(DEFAULT_LIST_ICON_SIZE)),
         }
     }
 
@@ -630,6 +647,71 @@ impl ModeViews {
         }
     }
 
+    pub(super) fn list_icon_size(&self) -> Rc<Cell<i32>> {
+        self.list_icon_size.clone()
+    }
+
+    /// Ctrl+scroll / Ctrl+plus/minus icon zoom for the visible mode.
+    pub(super) fn zoom_icons(&self, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        match self.mode {
+            BrowserMode::Grid => {
+                let size = stepped_icon_size(
+                    &GRID_THUMBNAIL_SIZES,
+                    self.grid_thumbnail_size.get(),
+                    steps,
+                );
+                self.set_grid_thumbnail_size(size);
+            }
+            BrowserMode::Explorer | BrowserMode::Columns => {
+                let size =
+                    stepped_icon_size(&LIST_ICON_SIZES, self.list_icon_size.get(), steps);
+                self.set_list_icon_size(size);
+            }
+        }
+    }
+
+    pub(super) fn reset_icon_zoom(&self) {
+        match self.mode {
+            BrowserMode::Grid => self.set_grid_thumbnail_size(DEFAULT_GRID_THUMBNAIL_SIZE),
+            BrowserMode::Explorer | BrowserMode::Columns => {
+                self.set_list_icon_size(DEFAULT_LIST_ICON_SIZE)
+            }
+        }
+    }
+
+    fn set_grid_thumbnail_size(&self, size: i32) {
+        self.grid_thumbnail_size.set(size);
+        for pane in &self.grid_panes {
+            if let Some(scale) = &pane.thumbnail_scale {
+                scale.set_value(thumbnail_size_index(size) as f64);
+            }
+            if let Some(value) = &pane.thumbnail_value {
+                value.set_label(&format!("{size} px"));
+            }
+            if let Some(filtered) = &pane.filtered_model {
+                refresh_grid_thumbnail_size(
+                    &Rc::downgrade(&self.browser),
+                    pane.depth,
+                    &pane.model,
+                    filtered,
+                    &pane.bound_items,
+                    size,
+                );
+            }
+            refresh_grid_tiles(pane, &self.browser, size);
+        }
+    }
+
+    pub(super) fn set_list_icon_size(&self, size: i32) {
+        self.list_icon_size.set(size);
+        if let Some(pane) = &self.explorer_pane {
+            refresh_explorer_icon_size(pane, &self.browser, size);
+        }
+    }
+
     pub fn handle(&mut self, event: &BrowserEvent) {
         if matches!(
             event,
@@ -687,6 +769,7 @@ impl ModeViews {
                         self.transfer_handler.clone(),
                         self.cut_locations.clone(),
                         self.active_new_folder.clone(),
+                        self.list_icon_size.clone(),
                         *depth,
                         &location.display_name(),
                     );
@@ -936,6 +1019,7 @@ impl ModeViews {
             self.transfer_handler.clone(),
             self.cut_locations.clone(),
             self.active_new_folder.clone(),
+            self.list_icon_size.clone(),
             depth,
             &snapshot.location.display_name(),
         );
@@ -1172,6 +1256,7 @@ fn bind_grid_sections(
     pages: gtk::Stack,
     group_title: gtk::Label,
     tiles: GridTiles,
+    thumbnail_size: Rc<Cell<i32>>,
 ) {
     const PREVIEW_ITEMS: usize = 6;
     let browser = Rc::downgrade(browser);
@@ -1190,7 +1275,8 @@ fn bind_grid_sections(
             browser.clone(), sections.clone(), pages.clone(), filter.clone(),
             group_title.clone(), group.clone(), pending.clone(),
         );
-        let (tiles, skipped) = (tiles.clone(), skipped.clone());
+        let (tiles, skipped, thumbnail_size) =
+            (tiles.clone(), skipped.clone(), thumbnail_size.clone());
         glib::idle_add_local_once(move || {
             pending.set(false);
             let (Some(browser), Some(sections), Some(pages), Some(filter), Some(group_title)) = (
@@ -1248,11 +1334,16 @@ fn bind_grid_sections(
                 items.set_halign(gtk::Align::Start);
                 for (index, entry) in sample {
                     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                    card.set_size_request(108, 90);
+                    let tile_size = thumbnail_size.get();
+                    card.set_size_request(tile_size + 44, tile_size + 26);
                     card.set_valign(gtk::Align::Center);
                     let icon = gtk::Image::new();
                     super::thumbnail::set_thumbnail_or_icon(
-                        &icon, entry, super::browser::entry_icon(entry), 34, 64,
+                        &icon,
+                        entry,
+                        super::browser::entry_icon(entry),
+                        (tile_size * 34 / 64).max(18),
+                        tile_size,
                     );
                     card.append(&icon);
                     let label = gtk::Label::new(Some(&entry.display_name));
@@ -1576,7 +1667,7 @@ fn build_grid_pane(
                 &icon,
                 entry,
                 super::browser::entry_icon(entry),
-                26,
+                thumbnail_size_for_bind.get(),
                 thumbnail_size_for_bind.get(),
             );
             icon.set_opacity(if entry.is_directory() { 1.0 } else { 0.72 });
@@ -1670,7 +1761,18 @@ fn build_grid_pane(
     pages.set_visible_child_name("groups");
     content.append(&pages);
     let tiles = GridTiles::default();
-    bind_grid_sections(&browser, depth, &model, &sections, group, filter, pages, mode_title, tiles.clone());
+    bind_grid_sections(
+        &browser,
+        depth,
+        &model,
+        &sections,
+        group,
+        filter,
+        pages,
+        mode_title,
+        tiles.clone(),
+        thumbnail_size.clone(),
+    );
     let shell = pane;
     Pane {
         depth,
@@ -1688,6 +1790,8 @@ fn build_grid_pane(
         filter_button: Some(controls.filter_button),
         new_folder_placeholder: Some(new_folder_placeholder),
         tiles: Some(tiles),
+        thumbnail_scale: Some(controls.thumbnail_scale.clone()),
+        thumbnail_value: Some(controls.thumbnail_value.clone()),
     }
 }
 
@@ -1706,16 +1810,13 @@ fn refresh_grid_thumbnail_size(
         let Some(item) = bound.item.upgrade() else {
             return;
         };
-        let Some(card) = bound.widget.upgrade().and_downcast::<gtk::Box>() else {
+        // Bound grid widgets are Overlays wrapping the card; find the icon
+        // by class instead of assuming the card is the bound widget.
+        let Some(widget) = bound.widget.upgrade() else {
             return;
         };
-        let Some(icon) = card
-            .first_child()
-            .and_downcast::<gtk::CenterBox>()
-            .and_then(|centered| centered.center_widget())
-            .and_downcast::<gtk::Box>()
-            .and_then(|content| content.first_child())
-            .and_downcast::<gtk::Image>()
+        let Some(icon) =
+            descendant_with_class(&widget, "grid-card-icon").and_downcast::<gtk::Image>()
         else {
             return;
         };
@@ -1730,11 +1831,73 @@ fn refresh_grid_thumbnail_size(
             &icon,
             &entry,
             super::browser::entry_icon(&entry),
-            26,
+            size,
             size,
         );
         icon.set_opacity(if entry.is_directory() { 1.0 } else { 0.72 });
     });
+}
+
+fn refresh_grid_tiles(pane: &Pane, browser: &Rc<Browser>, size: i32) {
+    let Some(tiles) = &pane.tiles else { return };
+    let Some(entries) = browser.column_entries(pane.depth) else {
+        return;
+    };
+    for (location, tile) in tiles.borrow().iter() {
+        let (Some(tile), Some(entry)) = (
+            tile.upgrade(),
+            entries.iter().find(|entry| &entry.location == location),
+        ) else {
+            continue;
+        };
+        let Some(card) = tile.child().and_downcast::<gtk::Box>() else {
+            continue;
+        };
+        card.set_size_request(size + 44, size + 26);
+        if let Some(icon) = card.first_child().and_downcast::<gtk::Image>() {
+            super::thumbnail::set_thumbnail_or_icon(
+                &icon,
+                entry,
+                super::browser::entry_icon(entry),
+                (size * 34 / 64).max(18),
+                size,
+            );
+        }
+    }
+}
+
+fn refresh_explorer_icon_size(pane: &Pane, browser: &Rc<Browser>, size: i32) {
+    for bound in pane.bound_items.borrow().iter() {
+        let (Some(item), Some(row)) = (
+            bound.item.upgrade(),
+            bound.widget.upgrade().and_downcast::<gtk::Box>(),
+        ) else {
+            continue;
+        };
+        let Some(icon) = row
+            .first_child()
+            .and_downcast::<gtk::Box>()
+            .and_then(|name_cell| name_cell.first_child())
+            .and_downcast::<gtk::Image>()
+        else {
+            continue;
+        };
+        let Some(position) =
+            source_position_for_view(&pane.model, pane.filtered_model.as_ref(), item.position())
+        else {
+            continue;
+        };
+        let Some(entry) = browser.entry_at(pane.depth, position) else {
+            continue;
+        };
+        super::thumbnail::set_thumbnail_or_icon(
+            &icon,
+            &entry,
+            super::browser::entry_icon(&entry),
+            size,
+            size,
+        );
+    }
 }
 
 fn configure_grid_density(pane: &Pane, density: BrowserDensity) {
@@ -1958,6 +2121,7 @@ fn build_explorer_pane(
     transfer_handler: TransferHandlerSlot,
     cut_locations: Rc<RefCell<Vec<Location>>>,
     active_new_folder: Rc<RefCell<Option<ActiveModeNewFolder>>>,
+    icon_size: Rc<Cell<i32>>,
     depth: usize,
     title: &str,
 ) -> Pane {
@@ -2115,6 +2279,7 @@ fn build_explorer_pane(
     let source_for_bind = model.clone();
     let view_model_for_bind = view_model_object.clone();
     let cuts_for_bind = cut_locations.clone();
+    let icon_size_for_bind = icon_size.clone();
     factory.connect_bind(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
@@ -2159,8 +2324,8 @@ fn build_explorer_pane(
                 &icon,
                 &entry,
                 super::browser::entry_icon(&entry),
-                18,
-                18,
+                icon_size_for_bind.get(),
+                icon_size_for_bind.get(),
             );
             name.set_label(&entry.display_name);
             size.set_label(&entry_size(&entry));
@@ -2229,6 +2394,8 @@ fn build_explorer_pane(
         filter_button: Some(filter_button),
         new_folder_placeholder: Some(new_folder_placeholder),
         tiles: None,
+        thumbnail_scale: None,
+        thumbnail_value: None,
     }
 }
 

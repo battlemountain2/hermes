@@ -50,6 +50,7 @@ pub mod icons {
     pub const MUSIC: &str = "strata-music";
     pub const PALETTE: &str = "strata-palette";
     pub const PANEL_LEFT: &str = "strata-panel-left-symbolic";
+    pub const PANEL_RIGHT: &str = "strata-panel-right-symbolic";
     pub const PENCIL: &str = "strata-pencil";
     pub const PIN: &str = "strata-pin";
     pub const PLUS: &str = "strata-plus";

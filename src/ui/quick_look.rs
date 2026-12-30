@@ -61,6 +61,30 @@ pub(super) fn is_open() -> bool {
     OPEN.with_borrow(Option::is_some)
 }
 
+pub(super) fn close() {
+    close_open_preview();
+}
+
+/// The Matcha Shell installs Quick Look under ~/.local/lib/matcha, which is
+/// not on PATH, so resolve it explicitly before falling back to PATH.
+fn quicklook_program() -> PathBuf {
+    if let Some(program) = std::env::var_os("MATCHA_QUICKLOOK")
+        && !program.is_empty()
+    {
+        return PathBuf::from(program);
+    }
+    let home = glib::home_dir();
+    for candidate in [
+        home.join(".local/lib/matcha/matcha-quicklook"),
+        home.join(".local/bin/matcha-quicklook"),
+    ] {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("matcha-quicklook")
+}
+
 /// Runs on the main thread for each file preview `id` shows.
 fn follow(id: u32, path: &Path) {
     let target = OPEN.with_borrow(|open| {
@@ -79,7 +103,7 @@ fn follow(id: u32, path: &Path) {
 pub(super) fn open(view: &BrowserView) -> bool {
     let Some(mut context) = view.quick_look_context() else { return false };
     context.trim();
-    let spawned = Command::new("matcha-quicklook")
+    let spawned = Command::new(quicklook_program())
         .args(["--report", "--files0-from", "-", "--"])
         .arg(&context.start)
         .stdin(Stdio::piped())
@@ -120,14 +144,6 @@ pub(super) fn open(view: &BrowserView) -> bool {
     true
 }
 
-pub(super) fn matcha_session() -> bool {
-    std::env::var_os("MATCHA_SOCKET").is_some()
-        || std::env::var_os("MATCHA_NESTED").is_some()
-        || glib::host_name().eq_ignore_ascii_case("matcha")
-        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|list| {
-            list.split(':').any(|name| name.eq_ignore_ascii_case("matcha"))
-        })
-}
 
 #[test]
 fn huge_folders_keep_the_rows_around_the_focus() {

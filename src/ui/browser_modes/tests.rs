@@ -51,3 +51,13 @@ pub(in crate::ui) fn append_pane_probes(views: &ModeViews, probes: &mut Lifecycl
         }
     }
 }
+
+#[test]
+fn icon_zoom_steps_clamp_at_both_ends() {
+    assert_eq!(stepped_icon_size(&LIST_ICON_SIZES, 18, 1), 22);
+    assert_eq!(stepped_icon_size(&LIST_ICON_SIZES, 18, -1), 14);
+    assert_eq!(stepped_icon_size(&LIST_ICON_SIZES, 48, 3), 48);
+    assert_eq!(stepped_icon_size(&LIST_ICON_SIZES, 14, -3), 14);
+    assert_eq!(stepped_icon_size(&GRID_THUMBNAIL_SIZES, 64, 1), 80);
+    assert_eq!(stepped_icon_size(&GRID_THUMBNAIL_SIZES, 64, -1), 48);
+}
