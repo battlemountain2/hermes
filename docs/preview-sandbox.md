@@ -46,9 +46,13 @@ pooled and one-shot routes use the same renderer. No HEIF native parser runs in 
 cache hit cannot substitute its smaller image for a full preview. The build requires libheif >=1.17;
 no embedded native library or unsafe Rust implementation was added to Hermes.
 
-Selected JPEG previews can use codec-scaled decoding for bounded 8-bit three-component images,
-with EXIF orientation and ICC propagation. Grayscale, CMYK, high-precision, oversized or failed
-native decodes use the existing fallback. These original-file parsers stay inside the sandbox.
+JPEG thumbnails without an adequate embedded one, and selected JPEG previews, are decoded at 1/2, 1/4
+or 1/8 size by libjpeg-turbo in the same disposable child, with EXIF orientation and ICC propagation.
+The full frame is never allocated, so the decoded-frame budget applies to the shrunken frame and
+photos over that budget still get a sharp result; the source pixel ceiling still applies. Codec memory
+is capped at 256 MiB, progressive scans at 100 and encoded input at 128 MiB. Grayscale, CMYK,
+high-precision, damaged or otherwise unusual files, and any decoder warning, return to the embedded,
+`vips` and ImageMagick routes.
 
 Eligible large JPEG and standard 8-bit HEIF selected previews now try the optional `vips` executable
 before ImageMagick. Input is a seekable stdin descriptor, not the original basename or directory;

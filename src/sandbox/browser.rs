@@ -40,6 +40,7 @@ struct PollFd {
     revents: i16,
 }
 const POLLIN: i16 = 0x0001;
+const COMPLETION_BYTE_ERROR: &str = "The sandbox worker ended before confirming its result";
 
 #[expect(
     unsafe_code,
@@ -339,7 +340,10 @@ impl Lease {
 }
 
 fn should_retry(err: &str) -> bool {
-    err.contains("Broken pipe")
+    // bwrap's --die-with-parent follows the thread that spawned the worker, not the process. When
+    // that thread ends while another one holds the lease, the worker dies before its final byte.
+    err.starts_with(COMPLETION_BYTE_ERROR)
+        || err.contains("Broken pipe")
         || err.contains("Unexpected EOF")
         || err.contains("Connection reset")
         || err.contains("Incomplete browser header")
@@ -374,9 +378,13 @@ fn execute_single(
         deadline: Instant::now() + Duration::from_secs(12),
         cancellation,
     };
-    deadline_socket
-        .read_exact(&mut status_byte)
-        .map_err(|e| format!("Unable to read completion byte: {e}"))?;
+    deadline_socket.read_exact(&mut status_byte).map_err(|e| {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            format!("{COMPLETION_BYTE_ERROR}: {e}")
+        } else {
+            format!("Unable to read completion byte: {e}")
+        }
+    })?;
 
     if status_byte[0] != 1 {
         return Err(response

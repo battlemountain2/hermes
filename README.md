@@ -144,6 +144,7 @@ sudo pacman -S --needed \
     gvfs \
     libarchive \
     libheif \
+    libjpeg-turbo \
     poppler-glib \
     imagemagick \
     libraw
@@ -157,6 +158,10 @@ Without it, Office text previews and spreadsheet tables still work. Conversion i
 documents are not uploaded and the user's LibreOffice profile is not reused.
 
 ### Build from Source
+
+JPEG thumbnails link the system `libjpeg-turbo` 3.0 or newer, which GTK 4 already pulls in on Arch.
+On distributions with an older copy, such as Ubuntu 24.04, install `cmake` and `nasm` and build with
+`TURBOJPEG_SOURCE=vendor` to use the bundled one.
 
 Ensure you have a modern Rust toolchain installed (edition 2024 / Rust 1.85+):
 

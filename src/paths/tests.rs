@@ -26,7 +26,7 @@ fn test_path_construction_consistency() {
     assert!(search_catalog_cache_dir().ends_with("search-catalog"));
     assert!(lyrics_cache_dir().ends_with("lyrics-lrclib"));
     assert!(waveform_cache_dir().ends_with("music-waveforms"));
-    assert!(thumbnails_cache_dir().ends_with("thumbnails-rgba-v1"));
+    assert!(thumbnails_cache_dir().ends_with("thumbnails-rgba-v2"));
     assert!(office_pdf_cache_dir().ends_with("office-pdf-v1"));
     assert!(source_styles_cache_dir().ends_with("source-styles"));
     assert!(fonts_cache_dir().ends_with("fonts"));
