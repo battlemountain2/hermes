@@ -397,7 +397,7 @@ fn desktop_context_menu_copies_single_and_multiple_files_to_clipboard() {
     let copy = menu_button(parent.upcast_ref(), "Copy").expect("Clipboard Copy action");
     assert!(copy.is_visible());
     assert!(
-        !menu_button(parent.upcast_ref(), "Copy to…")
+        menu_button(parent.upcast_ref(), "Copy to…")
             .expect("expected test value from menu_button(parent.upcast_ref(), \"Copy to…\")")
             .is_visible()
     );

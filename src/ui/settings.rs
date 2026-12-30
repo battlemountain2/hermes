@@ -1638,6 +1638,9 @@ fn keybindings_page() -> gtk::Widget {
         ("Edit location", "Ctrl + L"),
         ("Filter items", "Ctrl + F"),
         ("Toggle sidebar", "Ctrl + B"),
+        ("Toggle preview panel", "Ctrl + P"),
+        ("Column / Grid / Explorer view", "Ctrl + Shift + 1 / 2 / 3"),
+        ("Split view", "F3"),
         ("Show hidden files", "Ctrl + H"),
     ] {
         append_keybinding(&card1, label, keys);
@@ -1652,7 +1655,10 @@ fn keybindings_page() -> gtk::Widget {
         ("Copy", "Ctrl + C"),
         ("Paste", "Ctrl + V"),
         ("Select all", "Ctrl + A"),
-        ("Rename", "F2"),
+        ("Rename / Batch Rename", "F2"),
+        ("Undo rename / batch rename", "Ctrl + Z"),
+        ("Duplicate selection", "Ctrl + D"),
+        ("Open in Terminal", "F4 / Ctrl + Alt + T"),
         ("Move to Trash", "Delete"),
         ("Delete permanently (confirmation)", "Shift + Delete"),
         ("Properties", "Alt + Enter"),

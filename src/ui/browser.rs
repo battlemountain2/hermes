@@ -598,6 +598,52 @@ impl BrowserView {
         self.state.begin_rename()
     }
 
+    pub fn begin_batch_rename(&self) -> bool {
+        let entries = self.state.browser.selected_entries();
+        if entries.len() < 2
+            || entries
+                .iter()
+                .any(|entry| is_trash_location(&entry.location))
+        {
+            return false;
+        }
+        let parent = self.state.overlay.root().and_downcast::<gtk::Window>();
+        let browser = self.state.browser.clone();
+        let dialog = super::batch_rename::BatchRenameDialog::new(
+            parent.as_ref(),
+            entries,
+            move |renames| {
+                browser.batch_rename(renames);
+            },
+        );
+        dialog.present();
+        true
+    }
+
+    pub fn undo_last(&self) -> Option<String> {
+        let description = self.state.browser.undo_last()?;
+        self.show_undo_toast(&description);
+        Some(description)
+    }
+
+    pub fn show_undo_toast(&self, message: &str) {
+        let toast = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        toast.add_css_class("undo-toast");
+        toast.set_halign(gtk::Align::Center);
+        toast.set_valign(gtk::Align::End);
+        toast.set_margin_bottom(18);
+        let label = gtk::Label::new(Some(message));
+        toast.append(&label);
+        self.state.overlay.add_overlay(&toast);
+        let overlay = self.state.overlay.downgrade();
+        let weak_toast = toast.downgrade();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(2400), move || {
+            if let (Some(overlay), Some(toast)) = (overlay.upgrade(), weak_toast.upgrade()) {
+                overlay.remove_overlay(&toast);
+            }
+        });
+    }
+
     pub fn advance_rename(&self, direction: i32) -> bool {
         self.state.advance_rename(direction)
     }
@@ -3136,22 +3182,40 @@ impl ViewState {
                             .build();
                         popover.set_child(Some(&scroller));
 
-                        if let Ok(entries) = std::fs::read_dir(&native_parent) {
-                            let mut dirs = Vec::new();
-                            for entry in entries.flatten() {
-                                if let Ok(ft) = entry.file_type()
-                                    && ft.is_dir()
-                                {
-                                    let name = entry.file_name().to_string_lossy().to_string();
-                                    if !name.starts_with('.') {
-                                        dirs.push((name, entry.path()));
+                        let weak_pop = popover.downgrade();
+                        let weak_browser = Rc::downgrade(&state.browser);
+                        let current_target = chevron_crumb.native_path().map(Path::to_path_buf);
+                        let parent_for_worker = native_parent.clone();
+                        popover.popup();
+                        glib::MainContext::default().spawn_local(async move {
+                            let dirs = gio::spawn_blocking(move || {
+                                let mut dirs = Vec::new();
+                                if let Ok(entries) = std::fs::read_dir(&parent_for_worker) {
+                                    for entry in entries.flatten() {
+                                        if let Ok(ft) = entry.file_type()
+                                            && ft.is_dir()
+                                        {
+                                            let name =
+                                                entry.file_name().to_string_lossy().to_string();
+                                            if !name.starts_with('.') {
+                                                dirs.push((name, entry.path()));
+                                            }
+                                        }
                                     }
+                                    dirs.sort_by(|a, b| {
+                                        crate::app::music_order::natural_name(&a.0, &b.0)
+                                    });
                                 }
+                                dirs
+                            })
+                            .await
+                            .unwrap_or_default();
+                            let Some(popover_live) = weak_pop.upgrade() else {
+                                return;
+                            };
+                            if !popover_live.is_visible() {
+                                return;
                             }
-                            dirs.sort_by(|a, b| crate::app::music_order::natural_name(&a.0, &b.0));
-
-                            let weak_pop = popover.downgrade();
-                            let weak_browser = Rc::downgrade(&state.browser);
                             for (name, path) in dirs {
                                 let item = gtk::Button::builder().has_frame(false).build();
                                 item.set_cursor_from_name(Some("pointer"));
@@ -3164,7 +3228,7 @@ impl ViewState {
                                 row.append(&icon);
                                 row.append(&label);
                                 item.set_child(Some(&row));
-                                if path == chevron_crumb.native_path().unwrap_or(Path::new("")) {
+                                if current_target.as_deref() == Some(path.as_path()) {
                                     item.add_css_class("current-sibling");
                                 }
                                 let weak_p = weak_pop.clone();
@@ -3180,8 +3244,7 @@ impl ViewState {
                                 });
                                 menu_box.append(&item);
                             }
-                        }
-                        popover.popup();
+                        });
                     });
                     segment.append(&chevron);
                 }
@@ -4211,6 +4274,10 @@ impl ViewState {
         let modifiers_for_begin = marquee_modifiers.clone();
         let selection_for_begin = selection.clone();
         let marquee_box_for_begin = marquee_box.clone();
+        let marquee_last = Rc::new(RefCell::new(gtk::Bitset::new_empty()));
+        let marquee_fade_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        let marquee_last_for_begin = marquee_last.clone();
+        let marquee_fade_for_begin = marquee_fade_timer.clone();
         marquee.connect_drag_begin(move |gesture, x, y| {
             let starts_on_row = gesture
                 .widget()
@@ -4224,10 +4291,16 @@ impl ViewState {
             if !can_start {
                 return;
             }
+            if let Some(timer) = marquee_fade_for_begin.borrow_mut().take() {
+                timer.remove();
+            }
+            marquee_box_for_begin.remove_css_class("fading");
             gesture.set_state(gtk::EventSequenceState::Claimed);
             marquee_box_for_begin.set_visible(true);
             origin_for_begin.set((x, y));
-            initial_for_begin.replace(selection_for_begin.selection().copy());
+            let snapshot = selection_for_begin.selection().copy();
+            marquee_last_for_begin.replace(snapshot.copy());
+            initial_for_begin.replace(snapshot);
             let modifiers = gesture.current_event_state();
             modifiers_for_begin.set((
                 modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK),
@@ -4242,6 +4315,7 @@ impl ViewState {
         let rows_for_marquee = bound_rows.clone();
         let overlay_for_marquee = self.overlay.downgrade();
         let marquee_box_for_update = marquee_box.clone();
+        let marquee_last_for_update = marquee_last.clone();
         marquee.connect_drag_update(move |gesture, offset_x, offset_y| {
             if !active_for_update.get() {
                 return;
@@ -4259,13 +4333,31 @@ impl ViewState {
             let top = origin_y.min(current_y);
             let bottom = origin_y.max(current_y);
             if let Some(list_bounds) = list_for_marquee.compute_bounds(&overlay_for_marquee) {
-                marquee_box_for_update
-                    .set_margin_start((f64::from(list_bounds.x()) + left).round().max(0.0) as i32);
-                marquee_box_for_update
-                    .set_margin_top((f64::from(list_bounds.y()) + top).round().max(0.0) as i32);
+                let ox = f64::from(list_bounds.x());
+                let oy = f64::from(list_bounds.y());
+                let raw_left = ox + left;
+                let raw_top = oy + top;
+                let raw_right = ox + right;
+                let raw_bottom = oy + bottom;
+                let clipped_left = raw_left.max(0.0);
+                let clipped_top = raw_top.max(0.0);
+                let max_w = f64::from(overlay_for_marquee.width());
+                let max_h = f64::from(overlay_for_marquee.height());
+                let clipped_right = if max_w > 0.0 {
+                    raw_right.min(max_w)
+                } else {
+                    raw_right
+                };
+                let clipped_bottom = if max_h > 0.0 {
+                    raw_bottom.min(max_h)
+                } else {
+                    raw_bottom
+                };
+                marquee_box_for_update.set_margin_start(clipped_left.round() as i32);
+                marquee_box_for_update.set_margin_top(clipped_top.round() as i32);
                 marquee_box_for_update.set_size_request(
-                    (right - left).round().max(1.0) as i32,
-                    (bottom - top).round().max(1.0) as i32,
+                    (clipped_right - clipped_left).round().max(1.0) as i32,
+                    (clipped_bottom - clipped_top).round().max(1.0) as i32,
                 );
             }
             let initial = initial_for_update.borrow();
@@ -4296,14 +4388,37 @@ impl ViewState {
                 }
                 true
             });
-            let mask = gtk::Bitset::new_range(0, selection_for_marquee.n_items());
-            selection_for_marquee.set_selection(&selected, &mask);
+            if !selected.equals(&*marquee_last_for_update.borrow()) {
+                marquee_last_for_update.replace(selected.copy());
+                let mask = gtk::Bitset::new_range(0, selection_for_marquee.n_items());
+                selection_for_marquee.set_selection(&selected, &mask);
+            }
         });
         let active_for_end = marquee_active.clone();
         let marquee_box_for_end = marquee_box.clone();
+        let marquee_fade_for_end = marquee_fade_timer;
         marquee.connect_drag_end(move |_, _, _| {
             active_for_end.set(false);
-            marquee_box_for_end.set_visible(false);
+            if let Some(timer) = marquee_fade_for_end.borrow_mut().take() {
+                timer.remove();
+            }
+            if super::motion::animations_enabled() {
+                marquee_box_for_end.add_css_class("fading");
+                let weak_box = marquee_box_for_end.downgrade();
+                let fade_ref = marquee_fade_for_end.clone();
+                marquee_fade_for_end.replace(Some(glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(120),
+                    move || {
+                        fade_ref.borrow_mut().take();
+                        if let Some(b) = weak_box.upgrade() {
+                            b.set_visible(false);
+                            b.remove_css_class("fading");
+                        }
+                    },
+                )));
+            } else {
+                marquee_box_for_end.set_visible(false);
+            }
         });
         let clear_selection = gtk::GestureClick::new();
         clear_selection.set_button(1);
@@ -5049,6 +5164,8 @@ pub(super) fn install_folder_context_menu(
         item_context_option(crate::assets::icons::FOLDER, "New Folder", "Ctrl+Shift+N");
     let new_file = item_context_option(crate::assets::icons::DOCUMENTS, "New File…", "Ctrl+Alt+N");
     let paste = item_context_option(crate::assets::icons::COPY, "Paste", "Ctrl+V");
+    let (undo, undo_label) =
+        item_context_option_labeled(crate::assets::icons::CORNER_DOWN_LEFT, "Undo", "Ctrl+Z");
     let select_all = item_context_option(crate::assets::icons::CHECK, "Select All", "Ctrl+A");
     let invert_selection = item_context_option(
         crate::assets::icons::CHECK,
@@ -5062,6 +5179,7 @@ pub(super) fn install_folder_context_menu(
     content.append(&new_folder);
     content.append(&new_file);
     content.append(&paste);
+    content.append(&undo);
     content.append(&select_all);
     content.append(&invert_selection);
     content.append(&open_terminal);
@@ -5069,6 +5187,31 @@ pub(super) fn install_folder_context_menu(
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     content.append(&properties);
 
+    let weak_undo = Rc::downgrade(state);
+    let undo_popover = popover.downgrade();
+    undo.connect_clicked(move |_| {
+        if let Some(popover) = undo_popover.upgrade() {
+            popover.popdown();
+        }
+        if let Some(state) = weak_undo.upgrade()
+            && let Some(desc) = state.browser.undo_last()
+        {
+            let toast = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            toast.add_css_class("undo-toast");
+            toast.set_halign(gtk::Align::Center);
+            toast.set_valign(gtk::Align::End);
+            toast.set_margin_bottom(18);
+            toast.append(&gtk::Label::new(Some(&desc)));
+            state.overlay.add_overlay(&toast);
+            let overlay = state.overlay.downgrade();
+            let weak_toast = toast.downgrade();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(2400), move || {
+                if let (Some(overlay), Some(toast)) = (overlay.upgrade(), weak_toast.upgrade()) {
+                    overlay.remove_overlay(&toast);
+                }
+            });
+        }
+    });
     let copied_location = location.clone();
     let location_popover = popover.downgrade();
     copy_location.connect_clicked(move |_| {
@@ -5192,6 +5335,9 @@ pub(super) fn install_folder_context_menu(
     let invert_for_click = invert_selection.clone();
     let open_terminal_for_click = open_terminal.clone();
     let popover_for_click = popover.clone();
+    let undo_for_click = undo.clone();
+    let undo_label_for_click = undo_label.clone();
+    let weak_undo_click = Rc::downgrade(state);
     menu_click.connect_pressed(move |gesture, _, x, y| {
         let over_item = gesture
             .widget()
@@ -5202,6 +5348,19 @@ pub(super) fn install_folder_context_menu(
         }
         gesture.set_state(gtk::EventSequenceState::Claimed);
         paste_for_click.set_sensitive(clipboard_has_files());
+        if let Some(state) = weak_undo_click.upgrade() {
+            let can = state.browser.can_undo();
+            undo_for_click.set_sensitive(can);
+            undo_label_for_click.set_text(
+                state
+                    .browser
+                    .describe_last_undo()
+                    .as_deref()
+                    .unwrap_or("Undo"),
+            );
+        } else {
+            undo_for_click.set_sensitive(false);
+        }
         select_all_for_click.set_sensitive(selection_for_click.n_items() > 0);
         invert_for_click.set_sensitive(selection_for_click.n_items() > 0);
         open_terminal_for_click.set_sensitive(location_for_click.native_path().is_some());
@@ -5228,12 +5387,27 @@ pub(super) fn install_folder_context_menu(
     let select_all_for_keys = select_all.clone();
     let invert_for_keys = invert_selection.clone();
     let open_terminal_for_keys = open_terminal.clone();
+    let undo_for_keys = undo;
+    let undo_label_for_keys = undo_label;
+    let weak_undo_keys = Rc::downgrade(state);
     folder_keys.connect_key_pressed(move |controller, key, _, modifiers| {
         let is_menu = key == gtk::gdk::Key::Menu
             || (key == gtk::gdk::Key::F10
                 && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK));
         if is_menu && selection_for_keys.selection().is_empty() {
             paste_for_keys.set_sensitive(clipboard_has_files());
+            if let Some(state) = weak_undo_keys.upgrade() {
+                undo_for_keys.set_sensitive(state.browser.can_undo());
+                undo_label_for_keys.set_text(
+                    state
+                        .browser
+                        .describe_last_undo()
+                        .as_deref()
+                        .unwrap_or("Undo"),
+                );
+            } else {
+                undo_for_keys.set_sensitive(false);
+            }
             select_all_for_keys.set_sensitive(selection_for_keys.n_items() > 0);
             invert_for_keys.set_sensitive(selection_for_keys.n_items() > 0);
             open_terminal_for_keys.set_sensitive(location_for_keys.native_path().is_some());
@@ -5350,7 +5524,7 @@ pub(super) fn install_item_context_menu(
     let compress = item_context_option(crate::assets::icons::FILE_ARCHIVE, "Compress…", "");
     let restore = item_context_option(crate::assets::icons::FOLDER, "Restore", "");
     restore.set_visible(in_trash);
-    let pin = item_context_option(crate::assets::icons::PIN, "Pin to sidebar", "P");
+    let pin = item_context_option(crate::assets::icons::PIN, "Pin to sidebar", "");
     let copy_path = item_context_option(crate::assets::icons::COPY, "Copy path", "Ctrl+Shift+C");
     let copy_name = item_context_option(crate::assets::icons::COPY, "Copy filename", "");
     let move_to = item_context_option(crate::assets::icons::FOLDER, "Move to…", "");
@@ -5402,7 +5576,7 @@ pub(super) fn install_item_context_menu(
     let multiple = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let restore_multiple = item_context_option(crate::assets::icons::FOLDER, "Restore items", "");
     restore_multiple.set_visible(in_trash);
-    let copy_paths = item_context_option(crate::assets::icons::COPY, "Copy locations", "Y");
+    let copy_paths = item_context_option(crate::assets::icons::COPY, "Copy locations", "");
     let compress_multiple =
         item_context_option(crate::assets::icons::FILE_ARCHIVE, "Compress items…", "");
     let move_multiple = item_context_option(crate::assets::icons::FOLDER, "Move to…", "");
@@ -5410,6 +5584,8 @@ pub(super) fn install_item_context_menu(
     let cut_multiple = item_context_option(crate::assets::icons::SCISSORS, "Cut", "Ctrl+X");
     let copy_clipboard_multiple = item_context_option(crate::assets::icons::COPY, "Copy", "Ctrl+C");
     let duplicate_multiple = item_context_option(crate::assets::icons::COPY, "Duplicate", "Ctrl+D");
+    let batch_rename_multiple =
+        item_context_option(crate::assets::icons::PENCIL, "Batch Rename…", "F2");
     let invert_multiple = item_context_option(
         crate::assets::icons::CHECK,
         "Invert selection",
@@ -5422,6 +5598,7 @@ pub(super) fn install_item_context_menu(
     multiple.append(&cut_multiple);
     multiple.append(&copy_clipboard_multiple);
     multiple.append(&duplicate_multiple);
+    multiple.append(&batch_rename_multiple);
     multiple.append(&invert_multiple);
     multiple.append(&copy_paths);
     multiple.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -5671,6 +5848,33 @@ pub(super) fn install_item_context_menu(
     connect_context_clipboard(&cut_multiple, &popover, state, &target, true);
     connect_context_clipboard(&copy, &popover, state, &target, false);
     connect_context_clipboard(&copy_clipboard_multiple, &popover, state, &target, false);
+    let weak_batch = Rc::downgrade(state);
+    let batch_popover = popover.downgrade();
+    batch_rename_multiple.connect_clicked(move |_| {
+        if let Some(popover) = batch_popover.upgrade() {
+            popover.popdown();
+        }
+        if let Some(state) = weak_batch.upgrade() {
+            let entries = state.browser.selected_entries();
+            if entries.len() < 2
+                || entries
+                    .iter()
+                    .any(|entry| is_trash_location(&entry.location))
+            {
+                return;
+            }
+            let parent = state.overlay.root().and_downcast::<gtk::Window>();
+            let browser = state.browser.clone();
+            let dialog = super::batch_rename::BatchRenameDialog::new(
+                parent.as_ref(),
+                entries,
+                move |renames| {
+                    browser.batch_rename(renames);
+                },
+            );
+            dialog.present();
+        }
+    });
     let weak = Rc::downgrade(state);
     let paste_target = target.clone();
     let paste_popover = popover.downgrade();
@@ -5990,9 +6194,28 @@ pub(super) fn install_item_context_menu(
                 summary.set_text(&compact_display_path(&entry.location));
                 if entry.is_directory() {
                     open_label.set_text("Open folder");
-                    let show_open_in_hermes =
-                        options.music && !in_trash && folder_has_audio_or_is_music(&entry);
-                    open_in_hermes_player.set_visible(show_open_in_hermes);
+                    let show_sync = options.music && !in_trash && folder_is_music_path(&entry);
+                    open_in_hermes_player.set_visible(show_sync);
+                    if options.music && !in_trash && !show_sync
+                        && let Some(dir_path) = entry.location.native_path().map(Path::to_path_buf)
+                    {
+                        let weak_btn = open_in_hermes_player.downgrade();
+                        let weak_pop = weak_popover.clone();
+                        glib::MainContext::default().spawn_local(async move {
+                            let has_audio = gio::spawn_blocking(move || {
+                                folder_contains_audio(&dir_path)
+                            })
+                            .await
+                            .unwrap_or(false);
+                            if has_audio
+                                && let Some(pop) = weak_pop.upgrade()
+                                && pop.is_visible()
+                                && let Some(btn) = weak_btn.upgrade()
+                            {
+                                btn.set_visible(true);
+                            }
+                        });
+                    }
                 } else {
                     open_in_hermes_player.set_visible(false);
                     let (content_type, _) = gio::content_type_guess(
@@ -7106,7 +7329,7 @@ fn item_context_option_labeled(
     (button, title)
 }
 
-fn folder_has_audio_or_is_music(entry: &FileEntry) -> bool {
+fn folder_is_music_path(entry: &FileEntry) -> bool {
     let Some(path) = entry.location.native_path() else {
         return false;
     };
@@ -7115,15 +7338,16 @@ fn folder_has_audio_or_is_music(entry: &FileEntry) -> bool {
     {
         return true;
     }
-    if path.components().any(|c| {
+    path.components().any(|c| {
         c.as_os_str()
             .to_string_lossy()
             .eq_ignore_ascii_case("music")
-    }) {
-        return true;
-    }
+    })
+}
+
+fn folder_contains_audio(path: &Path) -> bool {
     if let Ok(entries) = std::fs::read_dir(path) {
-        for item in entries.flatten() {
+        for item in entries.take(512).flatten() {
             let item_path = item.path();
             if item_path.is_file()
                 && crate::services::classify_by_name(item_path.as_os_str())

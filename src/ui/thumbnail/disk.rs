@@ -23,8 +23,10 @@ const MAGIC: &[u8] = b"HERMES-RGBA-1\n";
 const MAX_HEADER: usize = 64 * 1024;
 const MAX_PIXELS: usize = 256 * 256 * 4;
 const MAX_FILE: usize = MAGIC.len() + 4 + MAX_HEADER + MAX_PIXELS;
-const MAX_FILES: usize = 512;
-const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_FILES: usize = 8192;
+const MAX_BYTES: u64 = 512 * 1024 * 1024;
+const PRUNE_LIMIT: usize = MAX_FILES * 2;
+const PRUNE_EVERY_SAVES: u64 = 64;
 const NO_FOLLOW: i32 = 0x20000;
 const DIRECTORY: i32 = 0x10000;
 const NON_BLOCK: i32 = 0x800;
@@ -227,10 +229,48 @@ fn encode(header: Header, pixels: Vec<u8>) -> Option<Vec<u8>> {
     unchanged(&header.key).then_some(png)
 }
 
-pub(super) fn load(key: &ThumbnailKey) -> Option<Vec<u8>> {
-    load_at(&root(), key)
+pub(super) struct RawPixels {
+    pub(super) pixels: glib::Bytes,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) stride: usize,
 }
 
+impl RawPixels {
+    pub(super) fn into_texture(self) -> gdk::MemoryTexture {
+        gdk::MemoryTexture::new(
+            self.width,
+            self.height,
+            gdk::MemoryFormat::R8g8b8a8,
+            &self.pixels,
+            self.stride,
+        )
+    }
+}
+
+pub(super) fn load_raw(key: &ThumbnailKey) -> Option<RawPixels> {
+    load_raw_at(&root(), key)
+}
+
+fn load_raw_at(root: &Path, key: &ThumbnailKey) -> Option<RawPixels> {
+    let (header, pixels) = read(root, &key.path)?;
+    let mut wanted = Key::from(key);
+    if header.key.size < wanted.size {
+        return None;
+    }
+    wanted.size = header.key.size;
+    if header.key != wanted || !unchanged(&header.key) {
+        return None;
+    }
+    Some(RawPixels {
+        pixels: glib::Bytes::from_owned(pixels),
+        width: header.width,
+        height: header.height,
+        stride: header.width as usize * 4,
+    })
+}
+
+#[cfg(test)]
 fn load_at(root: &Path, key: &ThumbnailKey) -> Option<Vec<u8>> {
     let (header, pixels) = read(root, &key.path)?;
     let mut wanted = Key::from(key);
@@ -281,8 +321,12 @@ fn audio_candidate_at(root: &Path, path: &Path, size: i32) -> Option<ThumbnailKe
 
 fn prune(directory: &DirectoryHandle, replacing: &str, incoming: u64) -> Option<()> {
     let mut files = Vec::new();
-    for (index, entry) in fs::read_dir(directory.path()).ok()?.take(4097).enumerate() {
-        if index == 4096 {
+    for (index, entry) in fs::read_dir(directory.path())
+        .ok()?
+        .take(PRUNE_LIMIT + 1)
+        .enumerate()
+    {
+        if index == PRUNE_LIMIT {
             return None;
         }
         let entry = entry.ok()?;
@@ -308,7 +352,7 @@ fn prune(directory: &DirectoryHandle, replacing: &str, incoming: u64) -> Option<
         if metadata.is_file() {
             files.push((metadata.modified().ok()?, metadata.len(), entry.path()));
         }
-        if files.len() > 4096 {
+        if files.len() > PRUNE_LIMIT {
             return None;
         }
     }
@@ -359,7 +403,13 @@ fn save(root: &Path, item: Save) -> Option<()> {
     directory.0.try_lock().ok()?;
     let name = filename(&item.key.path)?;
     let length = MAGIC.len() + 4 + metadata.len() + expected;
-    prune(&directory, &name, length as u64)?;
+    static SAVES_SINCE_PRUNE: AtomicU64 = AtomicU64::new(0);
+    if SAVES_SINCE_PRUNE
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(PRUNE_EVERY_SAVES)
+    {
+        prune(&directory, &name, length as u64)?;
+    }
     let temporary = directory.path().join(format!(
         ".tmp-{}-{}",
         std::process::id(),

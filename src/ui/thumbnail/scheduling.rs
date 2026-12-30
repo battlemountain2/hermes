@@ -236,8 +236,8 @@ fn tick() {
         ) {
             starts.push(start);
         }
-        let interested = !queue.running.is_empty()
-            || queue.waiting.iter().any(|job| {
+        let interested = !queue.waiting.is_empty()
+            && queue.waiting.iter().any(|job| {
                 job.targets.iter().any(|target| {
                     target
                         .image
@@ -254,7 +254,7 @@ fn tick() {
         TIMER.with(|timer| {
             if timer.borrow().is_none() {
                 timer.replace(Some(glib::timeout_add_once(
-                    Duration::from_millis(32),
+                    Duration::from_millis(120),
                     || {
                         TIMER.with(|timer| timer.borrow_mut().take());
                         tick();
@@ -265,23 +265,43 @@ fn tick() {
     }
 }
 
+enum CachedFrame {
+    Texture(gdk::Texture),
+    Bytes(glib::Bytes),
+}
+
 enum Output {
     Resolved(ThumbnailSource, ThumbnailKind),
     Frame(ThumbnailSource, glib::Bytes, bool),
+    RawFrame(ThumbnailSource, disk::RawPixels),
+    Texture(ThumbnailSource, gdk::Texture),
 }
 
 fn launch(id: u64, work: Work, cancellation: Cancellation) {
     #[cfg(test)]
     tests::started(work.render());
     let cached = match &work {
-        Work::Resolve(path, _, size) => THUMBNAIL_CACHE
-            .with(|cache| cache.borrow().candidate(path, *size).map(|key| (key, None))),
-        Work::Render(source, _) => THUMBNAIL_CACHE.with(|cache| {
-            cache
-                .borrow_mut()
-                .get(&source.key)
-                .map(|bytes| (source.key.clone(), Some(bytes)))
-        }),
+        Work::Resolve(path, _, size) => TEXTURE_CACHE
+            .with(|cache| cache.borrow().candidate(path, *size).map(|key| (key, None)))
+            .or_else(|| {
+                THUMBNAIL_CACHE
+                    .with(|cache| cache.borrow().candidate(path, *size).map(|key| (key, None)))
+            }),
+        Work::Render(source, _) => TEXTURE_CACHE
+            .with(|cache| {
+                cache
+                    .borrow_mut()
+                    .get(&source.key)
+                    .map(|texture| (source.key.clone(), Some(CachedFrame::Texture(texture))))
+            })
+            .or_else(|| {
+                THUMBNAIL_CACHE.with(|cache| {
+                    cache
+                        .borrow_mut()
+                        .get(&source.key)
+                        .map(|bytes| (source.key.clone(), Some(CachedFrame::Bytes(bytes))))
+                })
+            }),
     };
     glib::MainContext::default().spawn_local(async move {
         let result = gio::spawn_blocking(move || execute(work, cached, &cancellation)).await;
@@ -304,6 +324,43 @@ fn launch(id: u64, work: Work, cancellation: Cancellation) {
                         queue.enqueue(Work::Render(source.clone(), kind), target, true);
                     }
                 }),
+                Output::RawFrame(source, raw) => {
+                    #[cfg(test)]
+                    tests::rendered(false);
+                    let texture: gdk::Texture = raw.into_texture().upcast();
+                    for target in flight.job.targets.into_iter().filter(Target::alive) {
+                        complete_thumbnail_texture(
+                            target.image_id,
+                            target.request,
+                            &target.cancellation,
+                            source.key.clone(),
+                            texture.clone(),
+                            |texture| {
+                                target.image.upgrade().is_some_and(|image| {
+                                    apply_texture(&image, texture, source.key.thumbnail_size)
+                                })
+                            },
+                        );
+                    }
+                }
+                Output::Texture(source, texture) => {
+                    #[cfg(test)]
+                    tests::rendered(false);
+                    for target in flight.job.targets.into_iter().filter(Target::alive) {
+                        complete_thumbnail_texture(
+                            target.image_id,
+                            target.request,
+                            &target.cancellation,
+                            source.key.clone(),
+                            texture.clone(),
+                            |texture| {
+                                target.image.upgrade().is_some_and(|image| {
+                                    apply_texture(&image, texture, source.key.thumbnail_size)
+                                })
+                            },
+                        );
+                    }
+                }
                 Output::Frame(source, bytes, persist) => {
                     #[cfg(test)]
                     tests::rendered(persist);
@@ -320,12 +377,18 @@ fn launch(id: u64, work: Work, cancellation: Cancellation) {
                                     let applied =
                                         apply_thumbnail(&image, bytes, source.key.thumbnail_size);
                                     if applied
-                                        && !persisted
                                         && let Some(texture) =
                                             image.paintable().and_downcast::<gdk::Texture>()
                                     {
-                                        disk::persist(source.key.clone(), &texture);
-                                        persisted = true;
+                                        TEXTURE_CACHE.with(|cache| {
+                                            cache
+                                                .borrow_mut()
+                                                .insert(source.key.clone(), texture.clone());
+                                        });
+                                        if !persisted {
+                                            disk::persist(source.key.clone(), &texture);
+                                            persisted = true;
+                                        }
                                     }
                                     applied
                                 })
@@ -341,7 +404,7 @@ fn launch(id: u64, work: Work, cancellation: Cancellation) {
 
 fn execute(
     work: Work,
-    cached: Option<(ThumbnailKey, Option<glib::Bytes>)>,
+    cached: Option<(ThumbnailKey, Option<CachedFrame>)>,
     cancellation: &Cancellation,
 ) -> Result<Output, String> {
     if cancellation.is_cancelled() {
@@ -364,27 +427,34 @@ fn execute(
             if !source.unchanged() {
                 return Err("Thumbnail source changed".into());
             }
-            let (source, bytes, persist) = if let Some(bytes) = cached.and_then(|(_, bytes)| bytes)
-            {
-                (source, bytes, false)
-            } else if let Some(bytes) = disk::load(&source.key) {
-                (source, glib::Bytes::from_owned(bytes), false)
-            } else {
-                let (source, bytes) = render_thumbnail_with_cover(
-                    source,
-                    kind,
-                    cancellation,
-                    |path, operation, size, cancellation| {
-                        crate::sandbox::parse(path, operation, size, cancellation)
-                            .map(|output| output.data)
-                    },
-                )?;
-                (source, glib::Bytes::from_owned(bytes), true)
-            };
+            if let Some((_, Some(frame))) = cached {
+                if cancellation.is_cancelled() || !source.unchanged() {
+                    return Err("Thumbnail source changed or request was cancelled".into());
+                }
+                return Ok(match frame {
+                    CachedFrame::Texture(texture) => Output::Texture(source, texture),
+                    CachedFrame::Bytes(bytes) => Output::Frame(source, bytes, false),
+                });
+            }
+            if let Some(raw) = disk::load_raw(&source.key) {
+                if !source.unchanged() || cancellation.is_cancelled() {
+                    return Err("Thumbnail source changed or request was cancelled".into());
+                }
+                return Ok(Output::RawFrame(source, raw));
+            }
+            let (source, bytes) = render_thumbnail_with_cover(
+                source,
+                kind,
+                cancellation,
+                |path, operation, size, cancellation| {
+                    crate::sandbox::parse(path, operation, size, cancellation)
+                        .map(|output| output.data)
+                },
+            )?;
             if !source.unchanged() || cancellation.is_cancelled() {
                 return Err("Thumbnail source changed or request was cancelled".into());
             }
-            Ok(Output::Frame(source, bytes, persist))
+            Ok(Output::Frame(source, glib::Bytes::from_owned(bytes), true))
         }
     }
 }

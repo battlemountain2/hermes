@@ -89,8 +89,12 @@ pub fn build_folder_tree(browser: BrowserView) -> gtk::Widget {
                 .await
                 .unwrap_or_default();
 
-                for folder_path in entries {
-                    store_clone.append(&TreeNode::new(Location::local(folder_path)));
+                let nodes: Vec<TreeNode> = entries
+                    .into_iter()
+                    .map(|folder_path| TreeNode::new(Location::local(folder_path)))
+                    .collect();
+                if !nodes.is_empty() {
+                    store_clone.splice(0, 0, &nodes);
                 }
             });
         }

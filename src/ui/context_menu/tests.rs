@@ -4,12 +4,12 @@ use super::*;
 fn defaults_keep_clipboard_actions_primary_and_optional_dialogs_hidden() {
     let defaults = Options::default();
     assert!(defaults.archives && defaults.music && defaults.open_with);
-    assert!(!defaults.transfer_destinations && !defaults.compress_files);
-    let restored: Options = toml::from_str("music = false\ntransfer_destinations = true").expect(
-        "expected test value from toml::from_str(\"music = false\\ntransfer_destinations = true\")",
+    assert!(defaults.transfer_destinations && defaults.compress_files);
+    let restored: Options = toml::from_str("music = false\ntransfer_destinations = false").expect(
+        "expected test value from toml::from_str(\"music = false\\ntransfer_destinations = false\")",
     );
     assert!(!restored.music);
-    assert!(restored.transfer_destinations && restored.archives);
+    assert!(!restored.transfer_destinations && restored.archives);
     assert_eq!(
         toml::from_str::<Options>(&toml::to_string(&restored).expect("expected test value from toml::to_string(&restored)")).expect("expected test value from toml::from_str::<Options>(&toml::to_string(&restored).unwrap())"),
         restored

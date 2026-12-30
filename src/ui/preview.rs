@@ -780,20 +780,89 @@ impl PreviewState {
             PreviewContent::Audio { metadata } => {
                 self.render_audio(&preview.entry, &metadata);
             }
-            PreviewContent::Code { language, .. } => {
-                self.show_message(
-                    "Code Preview",
-                    &format!("SourceView5 placeholder for {}", language),
-                );
+            PreviewContent::Code { language, content } => {
+                let buffer = sourceview5::Buffer::new(None);
+                let languages = sourceview5::LanguageManager::default();
+                let lang = languages.language(&language).or_else(|| {
+                    languages.guess_language(
+                        preview.entry.location.native_path(),
+                        Some(&preview.content_type),
+                    )
+                });
+                buffer.set_language(lang.as_ref());
+                super::theme::register_source_buffer(&buffer);
+                buffer.set_highlight_syntax(true);
+                buffer.set_text(&content);
+                let view = sourceview5::View::builder()
+                    .buffer(&buffer)
+                    .cursor_visible(false)
+                    .editable(false)
+                    .highlight_current_line(false)
+                    .left_margin(14)
+                    .right_margin(14)
+                    .top_margin(12)
+                    .bottom_margin(12)
+                    .monospace(true)
+                    .show_line_numbers(true)
+                    .wrap_mode(gtk::WrapMode::None)
+                    .build();
+                view.add_css_class("preview-text");
+                let scroll = gtk::ScrolledWindow::builder()
+                    .child(&view)
+                    .hscrollbar_policy(gtk::PolicyType::Automatic)
+                    .vscrollbar_policy(gtk::PolicyType::Automatic)
+                    .hexpand(true)
+                    .vexpand(true)
+                    .build();
+                self.content.append(&scroll);
             }
-            PreviewContent::Markdown { .. } => {
-                self.show_message("Markdown Render", "Rich markdown viewer placeholder");
+            PreviewContent::Markdown { content } => {
+                let buffer = sourceview5::Buffer::new(None);
+                let languages = sourceview5::LanguageManager::default();
+                let lang = languages.language("markdown");
+                buffer.set_language(lang.as_ref());
+                super::theme::register_source_buffer(&buffer);
+                buffer.set_highlight_syntax(true);
+                buffer.set_text(&content);
+                let view = sourceview5::View::builder()
+                    .buffer(&buffer)
+                    .cursor_visible(false)
+                    .editable(false)
+                    .highlight_current_line(false)
+                    .left_margin(14)
+                    .right_margin(14)
+                    .top_margin(12)
+                    .bottom_margin(12)
+                    .wrap_mode(gtk::WrapMode::WordChar)
+                    .build();
+                view.add_css_class("preview-text");
+                let scroll = gtk::ScrolledWindow::builder()
+                    .child(&view)
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .vscrollbar_policy(gtk::PolicyType::Automatic)
+                    .hexpand(true)
+                    .vexpand(true)
+                    .build();
+                self.content.append(&scroll);
             }
-            PreviewContent::Model3D { format, .. } => {
-                self.show_message(
-                    "3D Model Viewer",
-                    &format!("Canvas placeholder for {}", format),
-                );
+            PreviewContent::Model3D { format, data } => {
+                let bytes = glib::Bytes::from_owned(data);
+                if let Ok(texture) = gtk::gdk::Texture::from_bytes(&bytes) {
+                    let image = image::ImagePreview::new(
+                        &texture,
+                        self.image_context_menu_handler
+                            .borrow()
+                            .clone()
+                            .map(|handler| (preview.entry.clone(), handler)),
+                    );
+                    self.content.append(&image.widget);
+                    self.image.replace(Some(image));
+                } else {
+                    self.show_message(
+                        "3D Model Preview",
+                        &format!("No rendered preview available for {format}"),
+                    );
+                }
             }
             PreviewContent::Unsupported => {
                 self.show_message("No visual preview", family.unavailable_reason());

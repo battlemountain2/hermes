@@ -1572,8 +1572,13 @@ fn install_keyboard_navigation(
         if !view.widget().is_mapped() {
             return glib::Propagation::Proceed;
         }
-        if key == gtk::gdk::Key::F2 && view.begin_rename() {
-            return glib::Propagation::Stop;
+        if key == gtk::gdk::Key::F2 {
+            if browser.selected_entries().len() > 1 && view.begin_batch_rename() {
+                return glib::Propagation::Stop;
+            }
+            if view.begin_rename() {
+                return glib::Propagation::Stop;
+            }
         }
         if key == gtk::gdk::Key::Escape && view.cancel_new_folder() {
             return glib::Propagation::Stop;
@@ -1612,7 +1617,39 @@ fn install_keyboard_navigation(
                 return glib::Propagation::Stop;
             }
         }
-        if control && !alt && !shift && matches!(key, gtk::gdk::Key::p | gtk::gdk::Key::P) {
+        if control
+            && shift
+            && !alt
+            && matches!(
+                key,
+                gtk::gdk::Key::exclam
+                    | gtk::gdk::Key::_1
+                    | gtk::gdk::Key::at
+                    | gtk::gdk::Key::_2
+                    | gtk::gdk::Key::numbersign
+                    | gtk::gdk::Key::_3
+            )
+        {
+            let target_mode = match key {
+                gtk::gdk::Key::exclam | gtk::gdk::Key::_1 => BrowserMode::Columns,
+                gtk::gdk::Key::at | gtk::gdk::Key::_2 => BrowserMode::Grid,
+                _ => BrowserMode::Explorer,
+            };
+            view.set_view_mode(target_mode);
+            if let Err(error) = trails.update_active_view(capture_view()) {
+                tracing::warn!(%error, "unable to save Trail view mode");
+            }
+            return glib::Propagation::Stop;
+        }
+        if control && !shift && !alt && matches!(key, gtk::gdk::Key::z | gtk::gdk::Key::Z) {
+            if !view.filter_has_focus()
+                && !view.location_has_focus()
+                && view.undo_last().is_some()
+            {
+                return glib::Propagation::Stop;
+            }
+        }
+        if control && !shift && !alt && matches!(key, gtk::gdk::Key::p | gtk::gdk::Key::P) {
             let entry = browser
                 .selected_entries()
                 .first()
@@ -2583,12 +2620,50 @@ impl SidebarState {
         let weak_browser = Rc::downgrade(&self.browser);
         let sidebar = self.widget.clone();
         let selected_row = row.clone();
+        let click_location = location.clone();
         row.connect_clicked(move |_| {
             select_sidebar_row(&sidebar, &selected_row);
             if let Some(browser) = weak_browser.upgrade() {
-                browser.navigate(location.clone());
+                browser.navigate(click_location.clone());
             }
         });
+
+        let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        menu.add_css_class("folder-context-menu");
+        let properties = sidebar_context_option(crate::assets::icons::INFO, "Properties", false);
+        menu.append(&properties);
+        let popover = gtk::Popover::builder()
+            .child(&menu)
+            .autohide(true)
+            .has_arrow(false)
+            .build();
+        popover.add_css_class("folder-context-popover");
+        popover.set_parent(&row);
+        let properties_view = self.view.clone();
+        let properties_popover = popover.downgrade();
+        properties.connect_clicked(move |_| {
+            if let Some(popover) = properties_popover.upgrade() {
+                popover.popdown();
+            }
+            properties_view.show_location_properties(&location);
+        });
+        let context = gtk::GestureClick::new();
+        context.set_button(3);
+        let weak_popover = popover.downgrade();
+        context.connect_pressed(move |gesture, _, x, y| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let Some(popover) = weak_popover.upgrade() else {
+                return;
+            };
+            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+                x.round() as i32,
+                y.round() as i32,
+                1,
+                1,
+            )));
+            popover.popup();
+        });
+        row.add_controller(context);
 
         self.install_reorder_controllers(&row, id);
         self.widget.append(&row);
@@ -2646,6 +2721,47 @@ impl SidebarState {
                 .unwrap_or_else(|| Location::uri(root.uri()));
             self.install_file_drop_target(&row, location.clone());
             self.place_rows.borrow_mut().push((location, row.clone()));
+
+            // Fetch free space asynchronously without blocking the sidebar rebuild.
+            let weak_row = row.downgrade();
+            let drive_name = name.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let info = root
+                    .query_filesystem_info_future(
+                        "filesystem::free,filesystem::size",
+                        glib::Priority::LOW,
+                    )
+                    .await;
+                if let Ok(info) = info
+                    && let Some(row) = weak_row.upgrade()
+                {
+                    let free = info.attribute_uint64("filesystem::free");
+                    let size = info.attribute_uint64("filesystem::size");
+                    if size > 0 {
+                        let free_text = format!("{} free", super::formatting::format_size(free));
+                        let tip = format!("{drive_name} · {free_text}");
+                        row.set_tooltip_text(Some(&tip));
+                        if let Some(content) = row.child().and_downcast::<gtk::Box>() {
+                            let badge = gtk::Label::new(Some(&super::formatting::format_size(free)));
+                            badge.add_css_class("sidebar-drive-space");
+                            badge.set_halign(gtk::Align::End);
+                            badge.set_valign(gtk::Align::Center);
+                            // Insert before any eject button so eject stays rightmost.
+                            if let Some(last) = content.last_child()
+                                && last.has_css_class("sidebar-eject-btn")
+                            {
+                                let prev = last.prev_sibling();
+                                content.insert_child_after(&badge, prev.as_ref());
+                            } else {
+                                content.append(&badge);
+                            }
+                        }
+                    }
+                }
+            });
+        } else {
+            row.add_css_class("drive-unmounted");
+            row.set_tooltip_text(Some(&format!("{name} (not mounted — click to mount)")));
         }
         let weak_browser = Rc::downgrade(&self.browser);
         let sidebar = self.widget.clone();

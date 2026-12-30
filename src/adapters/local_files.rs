@@ -170,7 +170,7 @@ impl FileSource for LocalFileSource {
                         if first_batch {
                             request.batch_size.clamp(1, 64)
                         } else {
-                            request.batch_size.clamp(1, 256)
+                            request.batch_size.clamp(1, 1024)
                         } as i32,
                         glib::Priority::DEFAULT,
                     )

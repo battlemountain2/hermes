@@ -271,24 +271,30 @@ window.matcha-solid .quicklook-panel { background: @matcha_surface; }
   color: @matcha_accent; font-weight: 600;
 }
 
-/* Matcha Finder workspace: crisp #1e1e20 canvas, subtly frosted elevated sidebar, light tasteful accents. */
+/* Matcha Finder workspace: live @matcha_* / @theme_* tokens from hermes.toml */
 window {
   font-size: 13.5px;
-  background-color: alpha(#1e1e20, 0.94);
+  background-color: @matcha_bg;
   background-image: none;
-  color: #f5f5f7;
+  color: @matcha_text;
+}
+window.matcha-glass {
+  background-color: transparent;
 }
 headerbar {
   min-height: 46px;
   padding: 0 12px;
-  background-color: alpha(#26262a, 0.80);
+  background-color: @matcha_header_tint;
   background-image: none;
-  border-bottom: 1px solid alpha(white, 0.07);
+  border-bottom: 1px solid alpha(@matcha_border, 0.55);
   box-shadow: none;
 }
+window.matcha-glass headerbar {
+  background-color: alpha(@matcha_header_tint, 0.88);
+}
 headerbar .location-control { margin: 0 12px; }
-headerbar button image, headerbar togglebutton image { color: alpha(#f5f5f7, 0.82); }
-headerbar button:hover image, headerbar togglebutton:checked image { color: #ffffff; }
+headerbar button image, headerbar togglebutton image { color: alpha(@matcha_text, 0.82); }
+headerbar button:hover image, headerbar togglebutton:checked image { color: @matcha_text; }
 .tab-strip {
   min-height: 32px;
   padding: 0;
@@ -335,80 +341,227 @@ headerbar button:hover image, headerbar togglebutton:checked image { color: #fff
 .tab-strip .file-tab-close:hover, .tab-strip .tab-strip-new:hover { background: @theme_muted; }
 .tab-strip .file-tab.active .file-tab-select { font-weight: 600; }
 .breadcrumbs { min-height: 30px; }
-.breadcrumb { padding: 2px 7px; border-radius: 6px; font-weight: 500; border: none; box-shadow: none; color: alpha(#f5f5f7, 0.72); }
-.breadcrumb.current { color: #ffffff; font-size: 14px; font-weight: 650; }
-.current-breadcrumb { background: alpha(white, 0.09); border: none; border-radius: 7px; padding: 0 4px; }
+.breadcrumb { padding: 2px 7px; border-radius: 6px; font-weight: 500; border: none; box-shadow: none; color: alpha(@matcha_text, 0.72); }
+.breadcrumb.current { color: @matcha_text; font-size: 14px; font-weight: 650; }
+.current-breadcrumb { background: alpha(@matcha_text, 0.09); border: none; border-radius: 7px; padding: 0 4px; }
 .breadcrumb-separator { opacity: 0.42; }
 headerbar .header-actions button:disabled { opacity: 0.30; }
-headerbar .header-actions button, .sidebar-row, .file-list row, .breadcrumb {
+headerbar .header-actions button, .sidebar-row, .file-list row, .breadcrumb,
+.item-context-option, .breadcrumb-dropdown-item, .column-menu-option {
   transition: background-color 110ms ease-out, color 110ms ease-out;
 }
 .sidebar {
   padding: 12px 10px;
-  background-color: alpha(#2b2b30, 0.70);
+  background-color: @matcha_sidebar_tint;
   background-image: none;
-  border-right: 1px solid alpha(white, 0.07);
+  border-right: 1px solid alpha(@matcha_border, 0.55);
+}
+window.matcha-glass .sidebar {
+  background-color: alpha(@matcha_sidebar_tint, 0.62);
 }
 .sidebar-heading {
-  color: alpha(#f5f5f7, 0.46);
+  color: @matcha_dim_text;
   font-size: 11px; letter-spacing: 0.01em; font-weight: 600;
   padding: 12px 10px 4px;
 }
-.sidebar-separator { margin: 6px 10px 2px; background: alpha(white, 0.06); }
+.sidebar-separator { margin: 6px 10px 2px; background: alpha(@matcha_border, 0.40); }
 .sidebar-row {
   min-height: 30px;
   padding: 2px 10px;
   font-weight: 500;
   border-radius: 8px;
   border: none;
-  color: alpha(#f5f5f7, 0.88);
+  color: alpha(@matcha_text, 0.88);
 }
-.sidebar-row:hover { background: alpha(white, 0.075); }
+.sidebar-row:hover { background: alpha(@matcha_text, 0.075); }
 .sidebar-row.active, .sidebar-row.active:hover {
-  background: alpha(mix(@theme_accent, white, 0.25), 0.26);
+  background: alpha(mix(@matcha_accent, @matcha_text, 0.25), 0.26);
   box-shadow: none;
-  color: #ffffff;
+  color: @matcha_text;
   font-weight: 600;
 }
+.sidebar-row.drive-unmounted {
+  color: @matcha_dim_text;
+}
+.sidebar-row.drive-unmounted image {
+  opacity: 0.60;
+}
+.sidebar-drive-space {
+  font-family: "Maple Mono", "Maple Mono Normal", monospace;
+  font-feature-settings: "tnum" 1;
+  font-size: 10.5px;
+  color: @matcha_dim_text;
+  margin-left: 6px;
+}
 .sidebar-pin-drop-zone {
-  background: alpha(white, 0.045);
+  background: alpha(@matcha_text, 0.045);
   border: none;
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 12px;
-  color: alpha(#f5f5f7, 0.56);
+  color: @matcha_dim_text;
 }
 .browser-pane, .columns, .column, .file-column, .columns-view, .miller-column, .file-list, .file-list > *, scrolledwindow, viewport, listview, paned {
   background-color: transparent;
   background-image: none;
 }
 .column, .miller-column, .file-column {
-  border-right: 1px solid alpha(white, 0.065);
+  border-right: 1px solid alpha(@matcha_border, 0.42);
 }
 paned > separator {
   min-width: 1px;
   min-height: 1px;
-  background-color: alpha(white, 0.07);
+  background-color: alpha(@matcha_border, 0.45);
 }
-.column-header { color: #f5f5f7; font-size: 13.5px; font-weight: 650; }
+.column-header { color: @matcha_text; font-size: 13.5px; font-weight: 650; }
 .column-header .column-header-action { opacity: 0.58; transition: opacity 100ms ease; }
 .column-header:hover .column-header-action, .column-header .column-header-action:focus-within { opacity: 1; }
-.file-row { min-height: 27px; padding: 3px 8px; color: #f2f2f5; }
+.file-row { min-height: 27px; padding: 3px 8px; color: @matcha_text; }
 .file-list row { margin: 1px 6px; border-radius: 7px; border: none; }
-.file-list row:hover { background: alpha(white, 0.055); }
+.file-list row:hover { background: alpha(@matcha_text, 0.055); }
 .file-list row:selected, .file-list row.active {
-  background: alpha(mix(@theme_accent, white, 0.28), 0.28);
+  background: alpha(mix(@matcha_accent, @matcha_text, 0.28), 0.28);
   border: none;
   box-shadow: none;
-  color: #ffffff;
+  color: @matcha_text;
 }
 .file-list .file-row.active-path { font-weight: 600; }
 .status-bar {
-  color: alpha(#f5f5f7, 0.58);
+  color: @matcha_dim_text;
   font-size: 11.5px;
   padding: 4px 14px 5px;
-  background-color: alpha(#232327, 0.88);
-  border-top: 1px solid alpha(white, 0.065);
+  background-color: @matcha_header_tint;
+  border-top: 1px solid alpha(@matcha_border, 0.45);
+}
+window.matcha-glass .status-bar {
+  background-color: alpha(@matcha_header_tint, 0.88);
 }
 headerbar button.search-action { min-width: 30px; padding: 5px; }
-headerbar button.search-action:hover { background: alpha(white, 0.09); }
+headerbar button.search-action:hover { background: alpha(@matcha_text, 0.09); }
+
+/* ---------- marquee selection box (fade-out respects motion prefs) ---------- */
+.file-marquee {
+  background: alpha(@matcha_accent, 0.16);
+  border: 1px solid alpha(@matcha_accent, 0.72);
+  border-radius: 5px;
+  opacity: 1;
+  transition: opacity 110ms ease-out;
+}
+.file-marquee.fading {
+  opacity: 0;
+}
+
+/* ---------- unified Matcha context menus & popovers ---------- */
+.folder-context-popover > contents,
+.breadcrumb-popover > contents,
+.column-popover > contents,
+.appearance-popover > contents,
+.grid-thumbnail-popover > contents,
+.music-actions-popover > contents,
+.back-history-popover > contents,
+.search-filter-popover > contents,
+.hermes-picker-popover > contents {
+  background: alpha(@matcha_surface, 0.96);
+  color: @matcha_text;
+  border: 1px solid alpha(@matcha_border, 0.75);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 14px 36px alpha(black, 0.44);
+}
+.folder-context-menu,
+.item-context-menu,
+.breadcrumb-dropdown-menu,
+.column-menu,
+.appearance-menu,
+.grid-thumbnail-menu,
+.music-context-menu {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  color: @matcha_text;
+}
+.item-context-header {
+  padding: 6px 10px 4px;
+}
+.item-context-title {
+  color: @matcha_text;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.item-context-summary {
+  color: @matcha_dim_text;
+  font-size: 11px;
+}
+.item-context-option,
+.breadcrumb-dropdown-item,
+.column-menu-option {
+  min-height: 29px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  color: @matcha_text;
+  font-size: 12.5px;
+  font-weight: 450;
+}
+.item-context-option:hover,
+.breadcrumb-dropdown-item:hover,
+.column-menu-option:hover,
+.item-context-option:focus-visible,
+.breadcrumb-dropdown-item:focus-visible,
+.column-menu-option:focus-visible {
+  background: alpha(@matcha_accent, 0.22);
+  color: @matcha_text;
+  outline: none;
+}
+.item-context-option:active,
+.breadcrumb-dropdown-item:active,
+.column-menu-option:active {
+  background: alpha(@matcha_accent, 0.34);
+}
+.item-context-option:disabled {
+  color: alpha(@matcha_dim_text, 0.55);
+}
+.item-context-shortcut {
+  color: @matcha_dim_text;
+  font-family: "Maple Mono", "Maple Mono Normal", monospace;
+  font-feature-settings: "tnum" 1;
+  font-size: 11px;
+  margin-left: 16px;
+}
+.item-context-option.danger {
+  color: @matcha_danger;
+}
+.item-context-option.danger:hover,
+.item-context-option.danger:focus-visible {
+  background: alpha(@matcha_danger, 0.18);
+  color: @matcha_danger;
+}
+.folder-context-menu separator,
+.item-context-menu separator,
+.column-menu separator,
+.appearance-menu separator {
+  background: alpha(@matcha_border, 0.48);
+  min-height: 1px;
+  margin: 4px 8px;
+}
+.breadcrumb-dropdown-item.current-sibling {
+  background: alpha(@matcha_text, 0.08);
+  font-weight: 600;
+}
+
+/* ---------- batch rename dialog ---------- */
+window.batch-rename-dialog {
+  background: @matcha_surface;
+  color: @matcha_text;
+}
+.batch-rename-changed {
+  color: @matcha_accent;
+  font-weight: 550;
+}
+.batch-rename-error {
+  color: @matcha_danger;
+  font-size: 12px;
+}

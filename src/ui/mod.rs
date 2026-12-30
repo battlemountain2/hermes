@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod audio_preferences;
+mod batch_rename;
 mod blur;
 mod browser;
 mod browser_modes;

@@ -20,9 +20,9 @@ impl Default for Options {
             open_with: true,
             preview: true,
             pin: true,
-            transfer_destinations: false,
+            transfer_destinations: true,
             archives: true,
-            compress_files: false,
+            compress_files: true,
             music: true,
             custom_actions: true,
         }

@@ -16,16 +16,38 @@ pub enum UndoEntry {
         old_name: String,
         new_name: String,
     },
+    #[expect(
+        dead_code,
+        reason = "Move, Create, and Duplicate undo entries are queued for Wave 2 wiring"
+    )]
     Move {
         sources: Vec<Location>,
         destination: Location,
     },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Trash undo is queued once trash:/// URI tracking lands in Wave 2"
+        )
+    )]
     Trash {
         entries: Vec<FileEntry>,
     },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Move, Create, and Duplicate undo entries are queued for Wave 2 wiring"
+        )
+    )]
     Create {
         location: Location,
     },
+    #[expect(
+        dead_code,
+        reason = "Move, Create, and Duplicate undo entries are queued for Wave 2 wiring"
+    )]
     Duplicate {
         created: Vec<Location>,
     },
@@ -106,21 +128,26 @@ impl UndoHistory {
         self.entries.back().map(UndoEntry::description)
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "Used by undo tests and Wave 2 UI"))]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "Used by undo tests and Wave 2 UI"))]
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
-    pub fn undo(
+    pub fn undo_with(
         &mut self,
-        provider: &dyn crate::services::OperationProvider,
-        request_id: crate::services::OperationRequestId,
-        emit: std::rc::Rc<dyn Fn(crate::services::OperationEvent)>,
-    ) -> Option<crate::services::LoadHandle> {
+        f: impl FnOnce(UndoEntry) -> bool,
+    ) -> Option<String> {
         let entry = self.pop()?;
-        Some(provider.undo(request_id, entry, emit))
+        let desc = entry.description();
+        if f(entry) {
+            Some(desc)
+        } else {
+            None
+        }
     }
 }

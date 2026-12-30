@@ -16,6 +16,7 @@ pub(crate) mod saved_searches;
 pub(crate) mod search;
 pub(crate) mod table;
 mod trails;
+pub(crate) mod undo;
 pub(crate) mod waveform;
 
 pub(crate) use custom_actions::{

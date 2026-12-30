@@ -2892,17 +2892,27 @@ fn collection_with_marquee(
 
     let active = Rc::new(Cell::new(false));
     let origin = Rc::new(Cell::new((0.0, 0.0)));
+    let origin_scroll = Rc::new(Cell::new(scroll.vadjustment().value()));
+    let last_offset = Rc::new(Cell::new((0.0, 0.0)));
     let initial = Rc::new(RefCell::new(gtk::Bitset::new_empty()));
+    let last_selected = Rc::new(RefCell::new(gtk::Bitset::new_empty()));
     let modifiers = Rc::new(Cell::new((false, false)));
+    let fade_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let scroll_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     let marquee = gtk::GestureDrag::new();
     marquee.set_button(1);
     marquee.set_propagation_phase(gtk::PropagationPhase::Capture);
     let active_for_begin = active.clone();
     let origin_for_begin = origin.clone();
+    let origin_scroll_for_begin = origin_scroll.clone();
+    let last_offset_for_begin = last_offset.clone();
     let initial_for_begin = initial.clone();
+    let last_selected_for_begin = last_selected.clone();
     let modifiers_for_begin = modifiers.clone();
     let selection_for_begin = selection.clone();
     let marquee_for_begin = marquee_box.clone();
+    let fade_for_begin = fade_timer.clone();
+    let scroll_for_begin = scroll.downgrade();
     marquee.connect_drag_begin(move |gesture, x, y| {
         let starts_on_item = gesture
             .widget()
@@ -2916,10 +2926,20 @@ fn collection_with_marquee(
         if !can_start {
             return;
         }
+        if let Some(timer) = fade_for_begin.borrow_mut().take() {
+            timer.remove();
+        }
+        marquee_for_begin.remove_css_class("fading");
         gesture.set_state(gtk::EventSequenceState::Claimed);
         marquee_for_begin.set_visible(true);
         origin_for_begin.set((x, y));
-        initial_for_begin.replace(selection_for_begin.selection().copy());
+        if let Some(scroll) = scroll_for_begin.upgrade() {
+            origin_scroll_for_begin.set(scroll.vadjustment().value());
+        }
+        last_offset_for_begin.set((0.0, 0.0));
+        let snapshot = selection_for_begin.selection().copy();
+        last_selected_for_begin.replace(snapshot.copy());
+        initial_for_begin.replace(snapshot);
         let state = gesture.current_event_state();
         modifiers_for_begin.set((
             state.contains(gtk::gdk::ModifierType::CONTROL_MASK),
@@ -2932,68 +2952,195 @@ fn collection_with_marquee(
     let marquee_for_update = marquee_box.clone();
     let selection_for_update = selection.clone();
     let items_for_update = bound_items.clone();
-    marquee.connect_drag_update(move |gesture, offset_x, offset_y| {
+    let last_selected_for_update = last_selected;
+    let origin_scroll_for_update = origin_scroll;
+    let last_offset_for_update = last_offset.clone();
+    let scroll_for_update = scroll.downgrade();
+    let scroll_timer_for_update = scroll_timer.clone();
+    let apply_marquee = Rc::new({
+        let active_for_update = active_for_update.clone();
+        let origin = origin.clone();
+        let initial = initial.clone();
+        let modifiers = modifiers.clone();
+        let view_weak = view.downgrade();
+        move || {
+            if !active_for_update.get() {
+                return;
+            }
+            let (Some(view_for_update), Some(overlay_for_update)) =
+                (view_weak.upgrade(), overlay_for_update.upgrade())
+            else {
+                return;
+            };
+            let (origin_x, origin_y) = origin.get();
+            let scroll_delta = scroll_for_update
+                .upgrade()
+                .map_or(0.0, |s| s.vadjustment().value() - origin_scroll_for_update.get());
+            let (offset_x, offset_y) = last_offset_for_update.get();
+            let current_x = origin_x + offset_x;
+            let current_y = origin_y + offset_y + scroll_delta;
+            let left = origin_x.min(current_x);
+            let right = origin_x.max(current_x);
+            let top = origin_y.min(current_y);
+            let bottom = origin_y.max(current_y);
+            if let Some(view_bounds) = view_for_update.compute_bounds(&overlay_for_update) {
+                let ox = f64::from(view_bounds.x());
+                let oy = f64::from(view_bounds.y());
+                let clipped_left = (ox + left).max(0.0);
+                let clipped_top = (oy + top).max(0.0);
+                let max_w = f64::from(overlay_for_update.width());
+                let max_h = f64::from(overlay_for_update.height());
+                let clipped_right = if max_w > 0.0 {
+                    (ox + right).min(max_w)
+                } else {
+                    ox + right
+                };
+                let clipped_bottom = if max_h > 0.0 {
+                    (oy + bottom).min(max_h)
+                } else {
+                    oy + bottom
+                };
+                marquee_for_update.set_margin_start(clipped_left.round() as i32);
+                marquee_for_update.set_margin_top(clipped_top.round() as i32);
+                marquee_for_update.set_size_request(
+                    (clipped_right - clipped_left).round().max(1.0) as i32,
+                    (clipped_bottom - clipped_top).round().max(1.0) as i32,
+                );
+            }
+            let initial = initial.borrow();
+            let (control, shift) = modifiers.get();
+            let selected = if control || shift {
+                initial.copy()
+            } else {
+                gtk::Bitset::new_empty()
+            };
+            items_for_update.borrow_mut().retain(|bound| {
+                let (Some(item), Some(widget)) = (bound.item.upgrade(), bound.widget.upgrade())
+                else {
+                    return false;
+                };
+                let Some(bounds) = widget.compute_bounds(&view_for_update) else {
+                    return true;
+                };
+                let intersects = f64::from(bounds.x()) < right
+                    && f64::from(bounds.x() + bounds.width()) > left
+                    && f64::from(bounds.y()) < bottom
+                    && f64::from(bounds.y() + bounds.height()) > top;
+                let position = item.position();
+                if intersects && position != gtk::INVALID_LIST_POSITION {
+                    if control && initial.contains(position) {
+                        selected.remove(position);
+                    } else {
+                        selected.add(position);
+                    }
+                }
+                true
+            });
+            if !selected.equals(&*last_selected_for_update.borrow()) {
+                last_selected_for_update.replace(selected.copy());
+                let mask = gtk::Bitset::new_range(0, selection_for_update.n_items());
+                selection_for_update.set_selection(&selected, &mask);
+            }
+        }
+    });
+    let apply_for_update = apply_marquee.clone();
+    let offset_for_drag = last_offset.clone();
+    let scroll_for_drag = scroll.downgrade();
+    let active_for_timer = active.clone();
+    let origin_for_drag = origin;
+    marquee.connect_drag_update(move |_, offset_x, offset_y| {
         if !active_for_update.get() {
             return;
         }
-        let (Some(view_for_update), Some(overlay_for_update)) =
-            (gesture.widget(), overlay_for_update.upgrade())
-        else {
+        offset_for_drag.set((offset_x, offset_y));
+        apply_for_update();
+
+        // Edge auto-scroll while dragging near top or bottom of the ScrolledWindow.
+        let Some(scroll_live) = scroll_for_drag.upgrade() else {
             return;
         };
-        let (origin_x, origin_y) = origin.get();
-        let current_x = origin_x + offset_x;
+        let (_, origin_y) = origin_for_drag.get();
         let current_y = origin_y + offset_y;
-        let left = origin_x.min(current_x);
-        let right = origin_x.max(current_x);
-        let top = origin_y.min(current_y);
-        let bottom = origin_y.max(current_y);
-        if let Some(view_bounds) = view_for_update.compute_bounds(&overlay_for_update) {
-            marquee_for_update
-                .set_margin_start((f64::from(view_bounds.x()) + left).round().max(0.0) as i32);
-            marquee_for_update
-                .set_margin_top((f64::from(view_bounds.y()) + top).round().max(0.0) as i32);
-            marquee_for_update.set_size_request(
-                (right - left).round().max(1.0) as i32,
-                (bottom - top).round().max(1.0) as i32,
-            );
-        }
-        let initial = initial.borrow();
-        let (control, shift) = modifiers.get();
-        let selected = if control || shift {
-            initial.copy()
+        let height = f64::from(scroll_live.height());
+        const EDGE_PX: f64 = 36.0;
+        let step = if height > EDGE_PX * 2.0 && current_y < EDGE_PX {
+            -(((EDGE_PX - current_y).min(EDGE_PX) / EDGE_PX) * 14.0).max(2.0)
+        } else if height > EDGE_PX * 2.0 && current_y > height - EDGE_PX {
+            (((current_y - (height - EDGE_PX)).min(EDGE_PX) / EDGE_PX) * 14.0).max(2.0)
         } else {
-            gtk::Bitset::new_empty()
+            0.0
         };
-        items_for_update.borrow_mut().retain(|bound| {
-            let (Some(item), Some(widget)) = (bound.item.upgrade(), bound.widget.upgrade()) else {
-                return false;
-            };
-            let Some(bounds) = widget.compute_bounds(&view_for_update) else {
-                return true;
-            };
-            let intersects = f64::from(bounds.x()) < right
-                && f64::from(bounds.x() + bounds.width()) > left
-                && f64::from(bounds.y()) < bottom
-                && f64::from(bounds.y() + bounds.height()) > top;
-            let position = item.position();
-            if intersects && position != gtk::INVALID_LIST_POSITION {
-                if control && initial.contains(position) {
-                    selected.remove(position);
-                } else {
-                    selected.add(position);
-                }
+        if step == 0.0 {
+            if let Some(timer) = scroll_timer_for_update.borrow_mut().take() {
+                timer.remove();
             }
-            true
-        });
-        let mask = gtk::Bitset::new_range(0, selection_for_update.n_items());
-        selection_for_update.set_selection(&selected, &mask);
+        } else if scroll_timer_for_update.borrow().is_none() {
+            let active_tick = active_for_timer.clone();
+            let timer_slot = scroll_timer_for_update.clone();
+            let scroll_tick = scroll_for_drag.clone();
+            let apply_tick = apply_for_update.clone();
+            let origin_tick = origin_for_drag.clone();
+            let offset_tick = offset_for_drag.clone();
+            scroll_timer_for_update.replace(Some(glib::timeout_add_local(
+                std::time::Duration::from_millis(16),
+                move || {
+                    if !active_tick.get() {
+                        timer_slot.borrow_mut().take();
+                        return glib::ControlFlow::Break;
+                    }
+                    let Some(scroll_tick) = scroll_tick.upgrade() else {
+                        timer_slot.borrow_mut().take();
+                        return glib::ControlFlow::Break;
+                    };
+                    let y = origin_tick.get().1 + offset_tick.get().1;
+                    let h = f64::from(scroll_tick.height());
+                    let delta = if h > EDGE_PX * 2.0 && y < EDGE_PX {
+                        -(((EDGE_PX - y).min(EDGE_PX) / EDGE_PX) * 14.0).max(2.0)
+                    } else if h > EDGE_PX * 2.0 && y > h - EDGE_PX {
+                        (((y - (h - EDGE_PX)).min(EDGE_PX) / EDGE_PX) * 14.0).max(2.0)
+                    } else {
+                        timer_slot.borrow_mut().take();
+                        return glib::ControlFlow::Break;
+                    };
+                    let adj = scroll_tick.vadjustment();
+                    let next = (adj.value() + delta)
+                        .clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower()));
+                    if (next - adj.value()).abs() > 0.1 {
+                        adj.set_value(next);
+                        apply_tick();
+                    }
+                    glib::ControlFlow::Continue
+                },
+            )));
+        }
     });
     let active_for_end = active;
     let marquee_for_end = marquee_box;
     marquee.connect_drag_end(move |_, _, _| {
         active_for_end.set(false);
-        marquee_for_end.set_visible(false);
+        if let Some(timer) = scroll_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        if let Some(timer) = fade_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        if super::motion::animations_enabled() {
+            marquee_for_end.add_css_class("fading");
+            let weak_box = marquee_for_end.downgrade();
+            let fade_ref = fade_timer.clone();
+            fade_timer.replace(Some(glib::timeout_add_local_once(
+                std::time::Duration::from_millis(120),
+                move || {
+                    fade_ref.borrow_mut().take();
+                    if let Some(b) = weak_box.upgrade() {
+                        b.set_visible(false);
+                        b.remove_css_class("fading");
+                    }
+                },
+            )));
+        } else {
+            marquee_for_end.set_visible(false);
+        }
     });
     view.add_controller(marquee);
 

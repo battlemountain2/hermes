@@ -120,7 +120,7 @@ impl<R: AsRawFd + Read> Read for DeadlineReader<'_, R> {
 
 pub(crate) fn default_worker_limit() -> usize {
     std::thread::available_parallelism()
-        .map_or(2, |n| n.get().min(4))
+        .map_or(2, |n| n.get().clamp(2, 8))
         .min(MAX_WORKERS)
 }
 

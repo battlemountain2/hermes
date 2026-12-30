@@ -306,7 +306,7 @@ impl CachedFileSource {
                     let count = if offset == 0 {
                         request.batch_size.clamp(1, 64)
                     } else {
-                        request.batch_size.clamp(1, 256)
+                        request.batch_size.clamp(1, 1024)
                     };
                     let Some(entries) = replay_chunk(&cache, token, offset, count) else {
                         emit(DirectoryEvent::Restarted {

@@ -66,7 +66,7 @@ fn desktop_context_menu_options_apply_persist_and_restore_defaults() {
         manager.context_menu_options(),
         super::super::context_menu::Options::default()
     );
-    assert!(!toggles[3].is_active() && toggles[6].is_active());
+    assert!(toggles[3].is_active() && toggles[6].is_active());
 }
 
 #[test]

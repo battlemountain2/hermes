@@ -142,13 +142,64 @@ impl PreviewPolicy {
 }
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-const MAX_CACHE_ENTRIES: usize = 256;
-const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CACHE_ENTRIES: usize = 1024;
+const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Default)]
+struct TextureCache {
+    entries: HashMap<ThumbnailKey, (gdk::Texture, usize)>,
+    recent: VecDeque<ThumbnailKey>,
+    byte_count: usize,
+}
+
+impl TextureCache {
+    fn candidate(&self, path: &Path, thumbnail_size: i32) -> Option<ThumbnailKey> {
+        self.recent
+            .iter()
+            .rev()
+            .find(|key| key.path == path && key.thumbnail_size == thumbnail_size)
+            .cloned()
+    }
+
+    fn get(&mut self, key: &ThumbnailKey) -> Option<gdk::Texture> {
+        let texture = self.entries.get(key)?.0.clone();
+        self.recent.retain(|candidate| candidate != key);
+        self.recent.push_back(key.clone());
+        Some(texture)
+    }
+
+    fn insert(&mut self, key: ThumbnailKey, texture: gdk::Texture) {
+        let approx_bytes = (texture.width().max(1) as usize)
+            .saturating_mul(texture.height().max(1) as usize)
+            .saturating_mul(4);
+        if approx_bytes > MAX_CACHE_BYTES {
+            return;
+        }
+        self.entries.retain(|candidate, _| {
+            candidate.path != key.path || candidate.thumbnail_size != key.thumbnail_size
+        });
+        self.byte_count = self.entries.values().map(|(_, bytes)| *bytes).sum();
+        self.recent
+            .retain(|candidate| self.entries.contains_key(candidate));
+        self.byte_count = self.byte_count.saturating_add(approx_bytes);
+        self.recent.push_back(key.clone());
+        self.entries.insert(key, (texture, approx_bytes));
+        while self.entries.len() > MAX_CACHE_ENTRIES || self.byte_count > MAX_CACHE_BYTES {
+            let Some(oldest) = self.recent.pop_front() else {
+                break;
+            };
+            if let Some((_, removed)) = self.entries.remove(&oldest) {
+                self.byte_count = self.byte_count.saturating_sub(removed);
+            }
+        }
+    }
+}
 
 thread_local! {
     static ACTIVE_REQUESTS: RefCell<HashMap<usize, ActiveRequest>> =
         RefCell::new(HashMap::new());
     static THUMBNAIL_CACHE: RefCell<ThumbnailCache> = RefCell::new(ThumbnailCache::default());
+    static TEXTURE_CACHE: RefCell<TextureCache> = RefCell::new(TextureCache::default());
     static CACHE_GENERATION: Cell<u64> = const { Cell::new(0) };
     static CLEARING_CACHE: Cell<bool> = const { Cell::new(false) };
 }
@@ -160,6 +211,7 @@ pub(super) fn cache_directory() -> PathBuf {
 fn invalidate_memory_cache() {
     CACHE_GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
     THUMBNAIL_CACHE.with(|cache| *cache.borrow_mut() = ThumbnailCache::default());
+    TEXTURE_CACHE.with(|cache| *cache.borrow_mut() = TextureCache::default());
     ACTIVE_REQUESTS.with(|requests| {
         for (_, request) in requests.borrow_mut().drain() {
             request.cancellation.cancel();
@@ -372,11 +424,7 @@ pub(super) fn set_thumbnail_or_icon(
         return;
     };
     if entry.is_directory() && fallback_icon != crate::assets::icons::MUSIC {
-        if is_definitely_nonempty(&path) {
-            crate::assets::set_primary_icon(image, crate::assets::icons::FOLDER_FILLED);
-        } else {
-            mark_nonempty_folder(image, image_id, request, path.clone(), cancellation.clone());
-        }
+        mark_nonempty_folder(image, image_id, request, path.clone(), cancellation.clone());
     }
     if path.extension().and_then(std::ffi::OsStr::to_str) == Some("desktop") {
         let weak_image = image.downgrade();
@@ -471,10 +519,20 @@ fn thumbnail_operation(handler: ThumbnailHandler) -> ParseOperation {
     }
 }
 
-fn is_definitely_nonempty(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .map(|meta| meta.nlink() > 2)
-        .unwrap_or(false)
+fn complete_thumbnail_texture(
+    image_id: usize,
+    request: u64,
+    cancellation: &Cancellation,
+    key: ThumbnailKey,
+    texture: gdk::Texture,
+    apply: impl FnOnce(&gdk::Texture) -> bool,
+) {
+    if request_is_current(image_id, request, cancellation)
+        && apply(&texture)
+        && request_is_current(image_id, request, cancellation)
+    {
+        TEXTURE_CACHE.with(|cache| cache.borrow_mut().insert(key, texture));
+    }
 }
 
 fn mark_nonempty_folder(
@@ -497,6 +555,9 @@ fn mark_nonempty_folder(
         let Ok(nonempty) = gio::spawn_blocking(move || {
             if worker_cancellation.is_cancelled() {
                 return false;
+            }
+            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.nlink() > 2) {
+                return true;
             }
             std::fs::read_dir(path)
                 .ok()
@@ -525,14 +586,18 @@ fn mark_nonempty_folder(
     });
 }
 
+fn apply_texture(image: &gtk::Image, texture: &gdk::Texture, thumbnail_size: i32) -> bool {
+    crate::assets::remove_primary_icon(image);
+    image.set_pixel_size(thumbnail_size);
+    image.set_size_request(thumbnail_size, thumbnail_size);
+    image.set_paintable(Some(texture));
+    image.set_opacity(1.0);
+    true
+}
+
 fn apply_thumbnail(image: &gtk::Image, bytes: &glib::Bytes, thumbnail_size: i32) -> bool {
     if let Ok(texture) = gdk::Texture::from_bytes(bytes) {
-        crate::assets::remove_primary_icon(image);
-        image.set_pixel_size(thumbnail_size);
-        image.set_size_request(thumbnail_size, thumbnail_size);
-        image.set_paintable(Some(&texture));
-        image.set_opacity(1.0);
-        return true;
+        return apply_texture(image, &texture, thumbnail_size);
     }
     false
 }

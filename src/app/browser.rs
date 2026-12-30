@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     path::PathBuf,
     rc::{Rc, Weak},
     time::Duration,
@@ -14,7 +15,9 @@ use crate::{
         CompressArchiveRequest, CreateDirectoryRequest, CreateFileRequest, DeleteRequest,
         DirectoryChange, DirectoryEvent, DirectoryRequest, ExtractArchiveRequest, FileSource,
         LoadHandle, LocationValidationError, OperationEvent, OperationProvider, OperationRequestId,
-        PasteRequest, RenameRequest, RequestId, RestoreRequest, validate_basename,
+        PasteRequest, RenameRequest, RequestId, RestoreRequest,
+        undo::{UndoEntry, UndoHistory},
+        validate_basename,
     },
 };
 
@@ -196,6 +199,11 @@ pub struct Browser {
     active_tab: RefCell<Option<TrailId>>,
     retained_tabs: RefCell<Vec<retained::RetainedTab>>,
     monitor_epoch: Cell<u64>,
+    undo_history: RefCell<UndoHistory>,
+    pending_undo: RefCell<Option<(OperationRequestId, UndoEntry)>>,
+    pending_renames: RefCell<VecDeque<(FileEntry, String)>>,
+    active_batch_done: RefCell<Vec<(Location, String, String)>>,
+    recording_batch_undo: Cell<bool>,
 }
 
 impl Browser {
@@ -223,6 +231,11 @@ impl Browser {
             active_tab: RefCell::new(None),
             retained_tabs: RefCell::new(Vec::new()),
             monitor_epoch: Cell::new(0),
+            undo_history: RefCell::new(UndoHistory::new()),
+            pending_undo: RefCell::new(None),
+            pending_renames: RefCell::new(VecDeque::new()),
+            active_batch_done: RefCell::new(Vec::new()),
+            recording_batch_undo: Cell::new(true),
         })
     }
 
@@ -420,7 +433,7 @@ impl Browser {
             DirectoryRequest {
                 id: request_id,
                 location,
-                batch_size: 256,
+                batch_size: 1024,
                 include_hidden: self.preferences.get().show_hidden,
             },
             emit,
@@ -827,6 +840,10 @@ impl Browser {
     }
 
     pub fn rename(self: &Rc<Self>, entry: FileEntry, new_name: String) {
+        self.rename_inner(entry, new_name, true);
+    }
+
+    fn rename_inner(self: &Rc<Self>, entry: FileEntry, new_name: String, record_undo: bool) {
         if let Err(message) = validate_basename(&new_name) {
             self.emit(BrowserEvent::RenameFailed {
                 message: message.to_owned(),
@@ -842,6 +859,28 @@ impl Browser {
         let Some(request_id) = self.begin_operation(true) else {
             return;
         };
+        if record_undo {
+            let old_name = entry.display_name.clone();
+            let target_location = entry
+                .location
+                .parent()
+                .map(|parent| {
+                    if let Some(path) = parent.native_path() {
+                        Location::local(path.join(&new_name))
+                    } else {
+                        entry.location.clone()
+                    }
+                })
+                .unwrap_or_else(|| entry.location.clone());
+            self.pending_undo.replace(Some((
+                request_id,
+                UndoEntry::Rename {
+                    location: target_location,
+                    old_name,
+                    new_name: new_name.clone(),
+                },
+            )));
+        }
         let emit = self.operation_callback(request_id, true);
         let load = provider.rename(
             RenameRequest {
@@ -852,6 +891,143 @@ impl Browser {
             emit,
         );
         self.attach_operation_load(request_id, load);
+    }
+
+    pub fn batch_rename(self: &Rc<Self>, renames: Vec<(FileEntry, String)>) {
+        if renames.is_empty() {
+            return;
+        }
+        if self.current_operation.get().is_some() {
+            self.emit(BrowserEvent::OperationRejected {
+                message: "Wait for the current file operation to finish".to_owned(),
+            });
+            return;
+        }
+        for (_, new_name) in &renames {
+            if let Err(message) = validate_basename(new_name) {
+                self.emit(BrowserEvent::RenameFailed {
+                    message: message.to_owned(),
+                });
+                return;
+            }
+        }
+        self.active_batch_done.borrow_mut().clear();
+        self.recording_batch_undo.set(true);
+        self.pending_renames.replace(renames.into());
+        self.start_next_queued_rename();
+    }
+
+    fn start_next_queued_rename(self: &Rc<Self>) -> bool {
+        let Some((entry, new_name)) = self.pending_renames.borrow_mut().pop_front() else {
+            let done = std::mem::take(&mut *self.active_batch_done.borrow_mut());
+            if self.recording_batch_undo.get() && !done.is_empty() {
+                self.undo_history
+                    .borrow_mut()
+                    .push(UndoEntry::BatchRename { renames: done });
+            }
+            self.recording_batch_undo.set(true);
+            return false;
+        };
+        let old_name = entry.display_name.clone();
+        let target_location = entry
+            .location
+            .parent()
+            .and_then(|parent| parent.native_path().map(|p| Location::local(p.join(&new_name))))
+            .unwrap_or_else(|| entry.location.clone());
+        if self.recording_batch_undo.get() {
+            self.active_batch_done
+                .borrow_mut()
+                .push((target_location, old_name, new_name.clone()));
+        }
+        self.rename_inner(entry, new_name, false);
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo_history.borrow().can_undo()
+    }
+
+    pub fn describe_last_undo(&self) -> Option<String> {
+        self.undo_history.borrow().describe_last()
+    }
+
+    pub fn undo_last(self: &Rc<Self>) -> Option<String> {
+        if self.current_operation.get().is_some() {
+            return None;
+        }
+        let weak = Rc::downgrade(self);
+        self.undo_history.borrow_mut().undo_with(|entry| {
+            let Some(browser) = weak.upgrade() else {
+                return false;
+            };
+            match entry {
+                UndoEntry::Rename {
+                    location,
+                    old_name,
+                    new_name,
+                } => {
+                    let Some(path) = location.native_path() else {
+                        return false;
+                    };
+                    let entry = FileEntry(Rc::new(crate::model::FileEntryInner {
+                        location: location.clone(),
+                        native_name: path
+                            .file_name()
+                            .map(std::ffi::OsStr::to_os_string)
+                            .unwrap_or_else(|| new_name.clone().into()),
+                        display_name: new_name,
+                        kind: if path.is_dir() {
+                            crate::model::EntryKind::Directory
+                        } else {
+                            crate::model::EntryKind::File
+                        },
+                        size: crate::model::MetadataValue::Unknown,
+                        modified_unix_seconds: crate::model::MetadataValue::Unknown,
+                        music_tags: None,
+                    }));
+                    browser.rename_inner(entry, old_name, false);
+                    true
+                }
+                UndoEntry::BatchRename { renames } => {
+                    let queue: Vec<(FileEntry, String)> = renames
+                        .into_iter()
+                        .rev()
+                        .filter_map(|(location, old_name, new_name)| {
+                            let path = location.native_path()?;
+                            let entry = FileEntry(Rc::new(crate::model::FileEntryInner {
+                                location: location.clone(),
+                                native_name: path
+                                    .file_name()
+                                    .map(std::ffi::OsStr::to_os_string)
+                                    .unwrap_or_else(|| new_name.clone().into()),
+                                display_name: new_name,
+                                kind: if path.is_dir() {
+                                    crate::model::EntryKind::Directory
+                                } else {
+                                    crate::model::EntryKind::File
+                                },
+                                size: crate::model::MetadataValue::Unknown,
+                                modified_unix_seconds: crate::model::MetadataValue::Unknown,
+                                music_tags: None,
+                            }));
+                            Some((entry, old_name))
+                        })
+                        .collect();
+                    if queue.is_empty() {
+                        return false;
+                    }
+                    browser.active_batch_done.borrow_mut().clear();
+                    browser.recording_batch_undo.set(false);
+                    browser.pending_renames.replace(queue.into());
+                    browser.start_next_queued_rename()
+                }
+                UndoEntry::Trash { entries } => {
+                    browser.restore(entries);
+                    true
+                }
+                _ => false,
+            }
+        })
     }
 
     pub fn create_directory(self: &Rc<Self>, parent: Location, name: String) {
@@ -1264,6 +1440,12 @@ impl Browser {
             browser.finish_operation();
             match event {
                 OperationEvent::Failed { message, .. } if rename => {
+                    browser.pending_undo.borrow_mut().take();
+                    if !browser.pending_renames.borrow().is_empty() {
+                        browser.pending_renames.borrow_mut().clear();
+                        browser.active_batch_done.borrow_mut().clear();
+                        browser.recording_batch_undo.set(true);
+                    }
                     browser.emit(BrowserEvent::RenameFailed { message });
                 }
                 OperationEvent::Failed { message, .. } => {
@@ -1289,7 +1471,18 @@ impl Browser {
                     browser.remove_deleted_locations(&restored_locations);
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
-                OperationEvent::Renamed { .. } => browser.emit(BrowserEvent::RenameCompleted),
+                OperationEvent::Renamed { request_id: done_id } => {
+                    if let Some((pending_id, undo_entry)) = browser.pending_undo.borrow_mut().take()
+                    {
+                        if pending_id == done_id {
+                            browser.undo_history.borrow_mut().push(undo_entry);
+                        }
+                    }
+                    let more = browser.start_next_queued_rename();
+                    if !more {
+                        browser.emit(BrowserEvent::RenameCompleted);
+                    }
+                }
                 OperationEvent::TransferCompletedWithErrors { message, .. } => {
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
@@ -1505,7 +1698,7 @@ impl Browser {
             DirectoryRequest {
                 id: request_id,
                 location,
-                batch_size: 256,
+                batch_size: 1024,
                 include_hidden: self.preferences.get().show_hidden,
             },
             emit,
