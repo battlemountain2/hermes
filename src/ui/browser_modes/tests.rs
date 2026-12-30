@@ -164,16 +164,14 @@ fn desktop_thumbnail_slider_updates_mounted_cards_and_explorer_details_fit() {
         .downcast::<gtk::Image>()
         .expect("expected test value from center .center_widget() .unwrap() .first_child() .unwrap() .downcast::<gtk::Image>()");
     pump_until(|| icon.pixel_size() == 64);
-    let menu = pane
+    let header_actions = pane
         .shell
         .first_child()
-        .expect("expected test value from pane .shell .first_child()")
-        .last_child()
-        .expect("expected test value from pane .shell .first_child() .unwrap() .last_child()")
-        .first_child()
-        .expect("expected test value from pane .shell .first_child() .unwrap() .last_child() .unwrap() .first_child()")
-        .downcast::<gtk::MenuButton>()
-        .expect("expected test value from pane .shell .first_child() .unwrap() .last_child() .unwrap() .first_child() .unwrap() .downcast::<gtk::MenuButton>()");
+        .and_then(|header| header.last_child())
+        .expect("the grid header holds its actions");
+    let menu = std::iter::successors(header_actions.first_child(), |child| child.next_sibling())
+        .find_map(|child| child.downcast::<gtk::MenuButton>().ok())
+        .expect("the grid header has a thumbnail size menu");
     let content = menu
         .popover()
         .expect("expected test value from menu.popover()")

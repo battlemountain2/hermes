@@ -17,7 +17,7 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 use super::browser::loading::LoadingTransition;
-
+use super::positions;
 use crate::{
     app::{Browser, BrowserColumnSnapshot, BrowserEvent},
     model::{FileEntry, Location, SortDirection, SortKey},
@@ -198,7 +198,11 @@ struct Pane {
     filter_button: Option<gtk::ToggleButton>,
     new_folder_placeholder: Option<gtk::StringList>,
     thumbnail_scale: Option<gtk::Scale>,
+    /// The grouped Grid overview's tiles, which sit outside `view`.
+    tiles: Option<GridTiles>,
 }
+
+type GridTiles = Rc<RefCell<Vec<(Location, glib::WeakRef<gtk::ToggleButton>)>>>;
 
 pub struct ModeViews {
     stack: gtk::Stack,
@@ -318,13 +322,68 @@ impl ModeViews {
             BrowserMode::Grid => self.grid_panes.first(),
             BrowserMode::Explorer => self.explorer_pane.as_ref(),
         }?;
-        let positions = bitset_positions(&pane.selection.selection())
+        let selected = bitset_positions(&pane.selection.selection())
             .into_iter()
-            .filter_map(|position| {
-                source_position_for_view(&pane.model, pane.filtered_model.as_ref(), position as u32)
-            })
-            .collect();
-        Some((pane.depth, positions))
+            .map(|p| p as u32);
+        let positions =
+            source_positions_for_view(&pane.model, pane.filtered_model.as_ref(), selected);
+        Some((
+            pane.depth,
+            positions.into_iter().map(|p| p as usize).collect(),
+        ))
+    }
+
+    fn active_pane(&self, depth: usize) -> Option<&Pane> {
+        match self.mode {
+            BrowserMode::Columns => None,
+            BrowserMode::Grid => self.grid_panes.iter().find(|pane| pane.depth == depth),
+            BrowserMode::Explorer => self
+                .explorer_pane
+                .as_ref()
+                .filter(|pane| pane.depth == depth),
+        }
+    }
+
+    /// Entry positions in the order the current view shows them.
+    pub(super) fn shown_positions(&self, depth: usize, entries: &[FileEntry]) -> Option<Vec<u32>> {
+        let pane = self.active_pane(depth)?;
+        if self.mode == BrowserMode::Grid && !pane.view.is_mapped() {
+            // The grouped overview lists folders, then images, then the rest.
+            let mut order: Vec<u32> = (0..entries.len() as u32).collect();
+            order.sort_by_key(|position| GridGroup::of(&entries[*position as usize]) as u8);
+            return Some(order);
+        }
+        let model = pane.filtered_model.as_ref()?;
+        Some(positions::translate_all(
+            model,
+            &pane.model,
+            0..model.n_items(),
+        ))
+    }
+
+    /// Scrolls to an item that was selected from outside this view.
+    pub(super) fn reveal(&self, depth: usize, position: usize, path: &std::path::Path) {
+        let Some(pane) = self.active_pane(depth) else {
+            return;
+        };
+        if let Some(tiles) = pane.tiles.as_ref().filter(|_| !pane.view.is_mapped()) {
+            for (location, tile) in tiles.borrow().iter() {
+                if let Some(tile) = tile.upgrade() {
+                    tile.set_active(location.native_path() == Some(path));
+                }
+            }
+            return;
+        }
+        let Some(row) =
+            view_position_for_source(&pane.model, pane.filtered_model.as_ref(), position)
+        else {
+            return;
+        };
+        if let Some(grid) = pane.view.downcast_ref::<gtk::GridView>() {
+            grid.scroll_to(row, gtk::ListScrollFlags::FOCUS, None);
+        } else if let Some(list) = pane.view.downcast_ref::<gtk::ListView>() {
+            list.scroll_to(row, gtk::ListScrollFlags::FOCUS, None);
+        }
     }
 
     pub fn rename_is_active(&self) -> bool {
@@ -795,6 +854,15 @@ impl ModeViews {
                 for pane in self.panes_at(*depth) {
                     pane.loading.set(false);
                     show_count(pane);
+                    // Early batches arrive unsorted, and the list stays with
+                    // whichever row it saw first. Start at the real top.
+                    if pane.selection.selection().is_empty() && pane.selection.n_items() > 0 {
+                        if let Some(grid) = pane.view.downcast_ref::<gtk::GridView>() {
+                            grid.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+                        } else if let Some(list) = pane.view.downcast_ref::<gtk::ListView>() {
+                            list.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+                        }
+                    }
                 }
             }
             BrowserEvent::LoadFailed { depth, message } => {
@@ -816,6 +884,15 @@ impl ModeViews {
                 }
                 self.focus_visible_pane(*depth);
             }
+            BrowserEvent::SelectionEdited => {
+                for tiles in self
+                    .grid_panes
+                    .iter()
+                    .filter_map(|pane| pane.tiles.as_ref())
+                {
+                    self.sync_tiles(tiles);
+                }
+            }
             BrowserEvent::RenameCompleted => {
                 self.cancel_rename();
             }
@@ -836,7 +913,17 @@ impl ModeViews {
             BrowserMode::Columns => {}
             BrowserMode::Grid => {
                 if let Some(pane) = self.grid_panes.iter().find(|pane| pane.depth == depth) {
-                    pane.view.grab_focus();
+                    // Until the tiles are built the file view holds their focus.
+                    let tiles = pane
+                        .tiles
+                        .as_ref()
+                        .filter(|tiles| !pane.view.is_mapped() && !tiles.borrow().is_empty());
+                    match tiles {
+                        Some(tiles) => self.focus_tile(tiles),
+                        None => {
+                            pane.view.grab_focus();
+                        }
+                    }
                 }
             }
             BrowserMode::Explorer => {
@@ -848,6 +935,48 @@ impl ModeViews {
                     pane.view.grab_focus();
                 }
             }
+        }
+    }
+
+    /// Highlights the grouped tile of the focused item and returns it.
+    fn sync_tiles(&self, tiles: &GridTiles) -> Option<gtk::ToggleButton> {
+        let selected = self.browser.selected_entries();
+        let focused = self
+            .browser
+            .focused_item()
+            .map(|(_, _, entry)| entry)
+            .filter(|entry| selected.iter().any(|item| item.location == entry.location));
+        // Changing a tile notifies the browser, which may come back here.
+        let tiles = tiles.borrow().clone();
+        let mut current = None;
+        for (location, tile) in tiles {
+            let Some(tile) = tile.upgrade() else {
+                continue;
+            };
+            let active = focused.as_ref().is_some_and(|e| e.location == location);
+            tile.set_active(active);
+            if active {
+                current = Some(tile);
+            }
+        }
+        current
+    }
+
+    /// Focuses the grouped tile of the focused item. The file view behind the
+    /// overview is hidden, and keys sent to a hidden widget are lost.
+    fn focus_tile(&self, tiles: &GridTiles) {
+        let current = self.sync_tiles(tiles);
+        let shown: Vec<_> = tiles
+            .borrow()
+            .iter()
+            .filter_map(|(_, tile)| tile.upgrade())
+            .collect();
+        if let Some(tile) = current {
+            tile.grab_focus();
+        } else if !shown.iter().any(|tile| tile.has_focus())
+            && let Some(tile) = shown.first()
+        {
+            tile.grab_focus();
         }
     }
 
@@ -874,9 +1003,35 @@ impl ModeViews {
             return;
         };
         let items = pane.bound_items.clone();
+        let tiles = pane.tiles.clone();
+        let tile_browser = Rc::downgrade(&self.browser);
+        let depth = pane.depth;
+        let model = pane.model.downgrade();
+        let filtered = pane.filtered_model.as_ref().map(|model| model.downgrade());
+        let models = move || {
+            let filtered = match &filtered {
+                Some(filtered) => Some(filtered.upgrade()?),
+                None => None,
+            };
+            Some((model.upgrade()?, filtered))
+        };
+        let tile_models = models.clone();
+        let tile_position = move |widget: &gtk::Widget| {
+            let tiles = tiles.as_ref()?.borrow();
+            let (location, _) = tiles.iter().find(|(_, tile)| {
+                tile.upgrade()
+                    .is_some_and(|tile| tile.upcast_ref::<gtk::Widget>() == widget)
+            })?;
+            let position = grid_position(&*tile_browser.upgrade()?, depth, location)?;
+            let (model, filtered) = tile_models()?;
+            view_position_for_source(&model, filtered.as_ref(), position)
+        };
         let pick_position = Rc::new(move |picked: &gtk::Widget| {
             let mut candidate = Some(picked.clone());
             while let Some(widget) = candidate {
+                if let Some(position) = tile_position(&widget) {
+                    return Some(position);
+                }
                 let position = items.borrow().iter().find_map(|bound| {
                     let bound_widget = bound.widget.upgrade()?;
                     let item = bound.item.upgrade()?;
@@ -889,10 +1044,10 @@ impl ModeViews {
             }
             None
         });
-        let source = pane.model.clone();
-        let filtered = pane.filtered_model.clone();
-        let source_position =
-            Rc::new(move |position| source_position_for_view(&source, filtered.as_ref(), position));
+        let source_position = Rc::new(move |position| {
+            let (model, filtered) = models()?;
+            source_position_for_view(&model, filtered.as_ref(), position)
+        });
         if let Some(location) = self.browser.location_at(pane.depth) {
             let item_position = pick_position.clone();
             super::browser::install_folder_context_menu(
@@ -904,9 +1059,16 @@ impl ModeViews {
                 location,
             );
         }
+        // Grid's grouped tiles sit beside the file view, so its menu covers both.
+        // It cannot hang off `stack`: a GtkStack with a popover never finishes disposing.
+        let menu_area = if pane.tiles.is_some() {
+            pane.shell.upcast_ref()
+        } else {
+            &pane.view
+        };
         super::browser::install_item_context_menu(
             &state,
-            &pane.view,
+            menu_area,
             &pane.selection,
             pick_position,
             source_position,
@@ -1169,6 +1331,332 @@ fn grid_controls(browser: &Rc<Browser>, depth: usize, thumbnail_size: i32) -> Gr
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GridGroup {
+    Folders,
+    Images,
+    Other,
+}
+
+impl GridGroup {
+    const ALL: [Self; 3] = [Self::Folders, Self::Images, Self::Other];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Folders => "Folders",
+            Self::Images => "Images",
+            Self::Other => "Other",
+        }
+    }
+
+    fn of(entry: &FileEntry) -> Self {
+        if entry.is_directory() {
+            return Self::Folders;
+        }
+        let extension = std::path::Path::new(&entry.native_name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        match extension.to_ascii_lowercase().as_str() {
+            "avif" | "bmp" | "gif" | "heic" | "heif" | "ico" | "jpeg" | "jpg" | "jxl" | "png"
+            | "svg" | "tif" | "tiff" | "webp" => Self::Images,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Each section previews at most six entries. Show All uses the existing
+/// virtualized grid with its selection, preview and file operations intact.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Sections share the grid's existing models, filter and pages"
+)]
+fn bind_grid_sections(
+    browser: &Rc<Browser>,
+    depth: usize,
+    model: &gtk::StringList,
+    sections: &gtk::Box,
+    group: Rc<Cell<Option<GridGroup>>>,
+    filter: gtk::CustomFilter,
+    pages: gtk::Stack,
+    group_title: gtk::Label,
+    tiles: GridTiles,
+    single_click_previews: Rc<Cell<bool>>,
+) {
+    const PREVIEW_ITEMS: usize = 6;
+    let browser = Rc::downgrade(browser);
+    let sections = sections.downgrade();
+    let pages = pages.downgrade();
+    let filter = filter.downgrade();
+    let group_title = group_title.downgrade();
+    let pending = Rc::new(Cell::new(false));
+    // Set while a folder with one kind of file skips the overview.
+    let skipped = Rc::new(Cell::new(false));
+    model.connect_items_changed(move |_, _, _, _| {
+        if pending.replace(true) {
+            return;
+        }
+        let (browser, sections, pages, filter, group_title, group, pending) = (
+            browser.clone(),
+            sections.clone(),
+            pages.clone(),
+            filter.clone(),
+            group_title.clone(),
+            group.clone(),
+            pending.clone(),
+        );
+        let (tiles, skipped) = (tiles.clone(), skipped.clone());
+        let single_click_previews = single_click_previews.clone();
+        glib::idle_add_local_once(move || {
+            pending.set(false);
+            let (Some(browser), Some(sections), Some(pages), Some(filter), Some(group_title)) = (
+                browser.upgrade(),
+                sections.upgrade(),
+                pages.upgrade(),
+                filter.upgrade(),
+                group_title.upgrade(),
+            ) else {
+                return;
+            };
+            clear_box(&sections);
+            tiles.borrow_mut().clear();
+            let Some(entries) = browser.column_entries(depth) else {
+                return;
+            };
+            let one_kind = entries
+                .first()
+                .map(GridGroup::of)
+                .is_some_and(|first| entries.iter().all(|entry| GridGroup::of(entry) == first));
+            let on_overview = pages.visible_child_name().as_deref() == Some("groups");
+            if one_kind && on_overview {
+                skipped.set(true);
+                pages.set_visible_child_name("files");
+            } else if !one_kind && skipped.replace(false) && group.get().is_none() {
+                pages.set_visible_child_name("groups");
+            }
+            let mut first_button: Option<gtk::ToggleButton> = None;
+            let selected = browser
+                .column_snapshot(depth)
+                .and_then(|snapshot| snapshot.selected_positions.first().copied());
+            for kind in GridGroup::ALL {
+                let mut entries_in_group = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| GridGroup::of(e) == kind);
+                let sample: Vec<_> = entries_in_group.by_ref().take(PREVIEW_ITEMS).collect();
+                if sample.is_empty() {
+                    continue;
+                }
+                let count = sample.len() + entries_in_group.count();
+                let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                heading.add_css_class("grid-section-heading");
+                let title = gtk::Label::new(Some(kind.title()));
+                title.set_hexpand(true);
+                title.set_xalign(0.0);
+                heading.append(&title);
+                let more = gtk::Button::with_label(&format!("Show All ({count})"));
+                more.add_css_class("flat");
+                let (pages, filter, group_title, group) = (
+                    pages.downgrade(),
+                    filter.downgrade(),
+                    group_title.downgrade(),
+                    group.clone(),
+                );
+                more.connect_clicked(move |_| {
+                    let (Some(pages), Some(filter), Some(group_title)) =
+                        (pages.upgrade(), filter.upgrade(), group_title.upgrade())
+                    else {
+                        return;
+                    };
+                    group.set(Some(kind));
+                    group_title.set_label(kind.title());
+                    filter.changed(gtk::FilterChange::Different);
+                    pages.set_visible_child_name("files");
+                });
+                heading.append(&more);
+                sections.append(&heading);
+
+                let items = gtk::FlowBox::new();
+                items.set_selection_mode(gtk::SelectionMode::None);
+                items.set_homogeneous(true);
+                items.set_max_children_per_line(PREVIEW_ITEMS as u32);
+                items.set_column_spacing(6);
+                items.set_row_spacing(6);
+                items.set_halign(gtk::Align::Start);
+                for (index, entry) in sample {
+                    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                    card.set_size_request(108, 90);
+                    card.set_valign(gtk::Align::Center);
+                    let icon = gtk::Image::new();
+                    super::thumbnail::set_thumbnail_or_icon(
+                        &icon,
+                        entry,
+                        super::browser::entry_icon(entry),
+                        34,
+                        64,
+                    );
+                    card.append(&icon);
+                    let label = gtk::Label::new(Some(&entry.display_name));
+                    label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                    label.set_max_width_chars(13);
+                    card.append(&label);
+                    let button = gtk::ToggleButton::builder()
+                        .child(&card)
+                        .tooltip_text(&entry.display_name)
+                        .build();
+                    if let Some(first) = &first_button {
+                        button.set_group(Some(first));
+                    } else {
+                        first_button = Some(button.clone());
+                    }
+                    button.set_active(selected == Some(index));
+                    button.add_css_class("flat");
+                    button.add_css_class("grid-section-tile");
+                    let weak_browser = Rc::downgrade(&browser);
+                    let location = entry.location.clone();
+                    let select_browser = weak_browser.clone();
+                    let select_location = location.clone();
+                    button.connect_toggled(move |button| {
+                        if button.is_active()
+                            && let Some(browser) = select_browser.upgrade()
+                            && !matches!(
+                                browser.selected_entries().as_slice(),
+                                [entry] if entry.location == select_location
+                            )
+                            && let Some(position) = grid_position(&browser, depth, &select_location)
+                        {
+                            browser.select(depth, position);
+                        }
+                    });
+                    if !entry.is_directory() && super::browser::entry_supports_quick_preview(entry)
+                    {
+                        let browser = weak_browser.clone();
+                        let location = location.clone();
+                        let enabled = single_click_previews.clone();
+                        button.connect_clicked(move |_| {
+                            if enabled.get()
+                                && let Some(browser) = browser.upgrade()
+                                && let Some(position) = grid_position(&browser, depth, &location)
+                            {
+                                browser.preview(depth, position);
+                            }
+                        });
+                    }
+                    let open = gtk::GestureClick::new();
+                    open.set_button(1);
+                    open.connect_pressed(move |gesture, count, _, _| {
+                        if count == 2
+                            && let Some(browser) = weak_browser.upgrade()
+                            && let Some(position) = grid_position(&browser, depth, &location)
+                        {
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                            browser.activate_in_place(depth, position);
+                        }
+                    });
+                    button.add_controller(open);
+                    tiles
+                        .borrow_mut()
+                        .push((entry.location.clone(), button.downgrade()));
+                    items.insert(&button, -1);
+                }
+                sections.append(&items);
+            }
+            // Rebuilding drops the focused tile, and keys sent to nothing are lost.
+            let lost_focus = sections
+                .root()
+                .is_some_and(|root| root.focus().is_none_or(|focused| !focused.is_mapped()));
+            if lost_focus {
+                let tiles: Vec<_> = tiles
+                    .borrow()
+                    .iter()
+                    .filter_map(|t| t.1.upgrade())
+                    .collect();
+                if let Some(tile) = tiles.iter().find(|t| t.is_active()).or(tiles.first()) {
+                    tile.grab_focus();
+                }
+            }
+        });
+    });
+}
+
+/// Arrow keys move through the grouped tiles, across sections.
+fn install_tile_keys(sections: &gtk::Box, tiles: GridTiles) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let area = sections.downgrade();
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        use gtk::gdk::{Key, ModifierType};
+        let held = ModifierType::SHIFT_MASK | ModifierType::CONTROL_MASK | ModifierType::ALT_MASK;
+        let Some(area) = area.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let focused = area.root().and_then(|root| root.focus());
+        let tiles: Vec<_> = tiles
+            .borrow()
+            .iter()
+            .filter_map(|(_, tile)| tile.upgrade())
+            .collect();
+        // "Show All" buttons keep their own keys.
+        let Some(current) = tiles.iter().position(|tile| {
+            focused.as_ref().is_some_and(|focused| {
+                focused == tile.upcast_ref::<gtk::Widget>() || tile.is_ancestor(focused)
+            })
+        }) else {
+            return glib::Propagation::Proceed;
+        };
+        if modifiers.intersects(held) {
+            return glib::Propagation::Proceed;
+        }
+        let bounds: Vec<_> = tiles
+            .iter()
+            .map(|tile| tile.compute_bounds(&area))
+            .collect();
+        let row = |index: usize| bounds[index].as_ref().map_or(0.0, |b| b.y());
+        let distance = |index: usize| {
+            let column = |i: usize| bounds[i].as_ref().map_or(0.0, |b| b.x());
+            (column(index) - column(current)).abs()
+        };
+        // The closest tile of the nearest row above or below.
+        let vertical = |candidates: Vec<usize>| {
+            candidates.into_iter().min_by(|&a, &b| {
+                let rows = |i: usize| (row(i) - row(current)).abs();
+                rows(a)
+                    .total_cmp(&rows(b))
+                    .then(distance(a).total_cmp(&distance(b)))
+            })
+        };
+        let target = match key {
+            // Nothing is selected yet, so the first press selects where focus waits.
+            Key::Left | Key::Right | Key::Up | Key::Down if !tiles[current].is_active() => {
+                Some(current)
+            }
+            Key::Left => current.checked_sub(1),
+            Key::Right => Some(current + 1).filter(|next| *next < tiles.len()),
+            Key::Up => vertical((0..current).filter(|i| row(*i) < row(current)).collect()),
+            Key::Down => vertical(
+                (current..tiles.len())
+                    .filter(|i| row(*i) > row(current))
+                    .collect(),
+            ),
+            _ => return glib::Propagation::Proceed,
+        };
+        if let Some(target) = target {
+            tiles[target].set_active(true);
+            tiles[target].grab_focus();
+        }
+        glib::Propagation::Stop
+    });
+    sections.add_controller(keys);
+}
+
+fn grid_position(browser: &Browser, depth: usize, location: &Location) -> Option<usize> {
+    // Later directory batches may move an entry after the tile was built.
+    browser
+        .column_entries(depth)?
+        .iter()
+        .position(|entry| &entry.location == location)
+}
+
 fn build_grid_pane(
     browser: Rc<Browser>,
     single_click_previews: Rc<Cell<bool>>,
@@ -1178,6 +1666,8 @@ fn build_grid_pane(
     depth: usize,
     title: &str,
 ) -> Pane {
+    let group = Rc::new(Cell::new(None::<GridGroup>));
+    let group_members = Rc::new(RefCell::new(std::collections::HashMap::new()));
     let controls = grid_controls(&browser, depth, options.thumbnail_size.get());
     let thumbnail_size = options.thumbnail_size;
     let active_new_folder = options.active_new_folder;
@@ -1194,7 +1684,41 @@ fn build_grid_pane(
     content.append(&controls.filter_revealer);
     let filter_query = Rc::new(RefCell::new(String::new()));
     let query = filter_query.clone();
+    let selected_group = group.clone();
+    let members = group_members.clone();
+    let weak_browser = Rc::downgrade(&browser);
+    let members_for_model = group_members.clone();
+    let mut_items = Rc::new(RefCell::new(Vec::<glib::Object>::new()));
+    model.connect_items_changed(move |model, position, removed, added| {
+        let Some(browser) = weak_browser.upgrade() else {
+            return;
+        };
+        let mut members = members_for_model.borrow_mut();
+        let mut keys = mut_items.borrow_mut();
+        for item in keys.drain(position as usize..(position + removed) as usize) {
+            members.remove(&item);
+        }
+        let added_items: Vec<_> = (position..position + added)
+            .filter_map(|index| model.item(index))
+            .collect();
+        keys.splice(
+            position as usize..position as usize,
+            added_items.iter().cloned(),
+        );
+        for index in position..position + added {
+            if let (Some(item), Some(entry)) =
+                (model.item(index), browser.entry_at(depth, index as usize))
+            {
+                members.insert(item, GridGroup::of(&entry));
+            }
+        }
+    });
     let filter = gtk::CustomFilter::new(move |item| {
+        if let Some(group) = selected_group.get()
+            && members.borrow().get(item) != Some(&group)
+        {
+            return false;
+        }
         let Some(item) = item.downcast_ref::<gtk::StringObject>() else {
             return false;
         };
@@ -1209,10 +1733,67 @@ fn build_grid_pane(
     let view_model = gtk::FlattenListModel::new(Some(flattened_models));
     let selection = gtk::MultiSelection::new(Some(view_model.clone()));
     let syncing_selection = Rc::new(Cell::new(false));
+    let pages = gtk::Stack::builder().vexpand(true).hexpand(true).build();
+    let mode_title = gtk::Label::new(Some("All files"));
+    let sections = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    sections.add_css_class("grid-sections");
+    let overview = gtk::ScrolledWindow::builder()
+        .child(&sections)
+        .vexpand(true)
+        .build();
+    let grid_mode = Rc::new(Cell::new(false));
+    let filter_for_query = filter.clone();
+    let weak_pages = pages.downgrade();
+    let mode_for_query = grid_mode.clone();
     controls.filter_entry.connect_changed(move |entry| {
         *filter_query.borrow_mut() = entry.text().to_lowercase();
-        filter.changed(gtk::FilterChange::Different);
+        filter_for_query.changed(gtk::FilterChange::Different);
+        if let Some(pages) = weak_pages.upgrade() {
+            pages.set_visible_child_name(if mode_for_query.get() || !entry.text().is_empty() {
+                "files"
+            } else {
+                "groups"
+            });
+        }
     });
+    let all = gtk::Button::with_label("All files");
+    all.add_css_class("flat");
+    all.add_css_class("grid-browse-all");
+    all.set_tooltip_text(Some("Open the full file grid"));
+    let (pages_for_all, group_for_all, filter_for_all, mode_for_all, title_for_all) = (
+        pages.downgrade(),
+        group.clone(),
+        filter.clone(),
+        grid_mode.clone(),
+        mode_title.clone(),
+    );
+    all.connect_clicked(move |_| {
+        group_for_all.set(None);
+        filter_for_all.changed(gtk::FilterChange::Different);
+        mode_for_all.set(true);
+        title_for_all.set_label("All files");
+        if let Some(pages) = pages_for_all.upgrade() {
+            pages.set_visible_child_name("files");
+        }
+    });
+    let groups = gtk::Button::with_label("Groups");
+    groups.add_css_class("flat");
+    let (pages_for_groups, filter_entry, group_for_groups, filter_for_groups) = (
+        pages.downgrade(),
+        controls.filter_entry.clone(),
+        group.clone(),
+        filter.clone(),
+    );
+    groups.connect_clicked(move |_| {
+        grid_mode.set(false);
+        group_for_groups.set(None);
+        filter_entry.set_text("");
+        filter_for_groups.changed(gtk::FilterChange::Different);
+        if let Some(pages) = pages_for_groups.upgrade() {
+            pages.set_visible_child_name("groups");
+        }
+    });
+    controls.actions.prepend(&all);
     let factory = gtk::SignalListItemFactory::new();
     let bound_items: Rc<RefCell<Vec<BoundModeItem>>> = Rc::new(RefCell::new(Vec::new()));
     let bound_items_for_setup = bound_items.clone();
@@ -1457,7 +2038,7 @@ fn build_grid_pane(
     connect_selection(
         &selection,
         &syncing_selection,
-        browser,
+        browser.clone(),
         depth,
         model.clone(),
         Some(view_model.clone().upcast()),
@@ -1466,13 +2047,37 @@ fn build_grid_pane(
         .child(&view)
         .vexpand(true)
         .build();
-    content.append(&collection_with_marquee(
+    let files = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header.add_css_class("grid-section-heading");
+    header.append(&groups);
+    header.append(&mode_title);
+    files.append(&header);
+    files.append(&collection_with_marquee(
         view.upcast_ref(),
         scroll,
         &selection,
         bound_items.clone(),
         "grid-card",
     ));
+    pages.add_named(&overview, Some("groups"));
+    pages.add_named(&files, Some("files"));
+    pages.set_visible_child_name("groups");
+    content.append(&pages);
+    let tiles = GridTiles::default();
+    install_tile_keys(&sections, tiles.clone());
+    bind_grid_sections(
+        &browser,
+        depth,
+        &model,
+        &sections,
+        group,
+        filter,
+        pages,
+        mode_title,
+        tiles.clone(),
+        single_click_previews,
+    );
     let shell = pane;
     let transition = LoadingTransition::new(&stack, &spinner);
     Pane {
@@ -1494,6 +2099,7 @@ fn build_grid_pane(
         filter_button: Some(controls.filter_button),
         new_folder_placeholder: Some(new_folder_placeholder),
         thumbnail_scale: Some(controls.thumbnail_scale),
+        tiles: Some(tiles),
     }
 }
 
@@ -2156,6 +2762,7 @@ fn build_explorer_pane(
         filter_button: Some(filter_button),
         new_folder_placeholder: Some(new_folder_placeholder),
         thumbnail_scale: None,
+        tiles: None,
     }
 }
 
@@ -2429,7 +3036,9 @@ fn descendant_with_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widge
 fn widget_or_ancestor_has_class(widget: &gtk::Widget, class: &str) -> bool {
     let mut current = Some(widget.clone());
     while let Some(widget) = current {
-        if widget.has_css_class(class) {
+        // A list row is padded around its content. That edge is still the row,
+        // so a click there must not count as empty space.
+        if widget.has_css_class(class) || widget.css_name() == "row" {
             return true;
         }
         current = widget.parent();
@@ -2760,13 +3369,22 @@ fn source_position_for_view(
     filtered: Option<&gio::ListModel>,
     position: u32,
 ) -> Option<usize> {
-    let Some(filtered) = filtered else {
-        return Some(position as usize);
+    let position = match filtered {
+        Some(filtered) => positions::translate(filtered, source, position)?,
+        None => position,
     };
-    let item = filtered.item(position)?;
-    (0..source.n_items())
-        .find(|candidate| source.item(*candidate).is_some_and(|value| value == item))
-        .map(|position| position as usize)
+    Some(position as usize)
+}
+
+fn source_positions_for_view(
+    source: &gtk::StringList,
+    filtered: Option<&gio::ListModel>,
+    positions: impl IntoIterator<Item = u32>,
+) -> Vec<u32> {
+    match filtered {
+        Some(filtered) => positions::translate_all(filtered, source, positions),
+        None => positions.into_iter().collect(),
+    }
 }
 
 fn view_position_for_source(
@@ -2774,12 +3392,11 @@ fn view_position_for_source(
     filtered: Option<&gio::ListModel>,
     position: usize,
 ) -> Option<u32> {
-    let Some(filtered) = filtered else {
-        return Some(position as u32);
-    };
-    let item = source.item(position as u32)?;
-    (0..filtered.n_items())
-        .find(|candidate| filtered.item(*candidate).is_some_and(|value| value == item))
+    let position = u32::try_from(position).ok()?;
+    match filtered {
+        Some(filtered) => positions::translate(source, filtered, position),
+        None => Some(position),
+    }
 }
 
 fn install_preview_click(
@@ -2845,11 +3462,12 @@ fn connect_selection(
         if syncing.get() {
             return;
         }
-        let positions = bitset_positions(&selection.selection())
+        let selected = bitset_positions(&selection.selection())
             .into_iter()
-            .filter_map(|position| {
-                source_position_for_view(&source, filtered.as_ref(), position as u32)
-            })
+            .map(|p| p as u32);
+        let positions = source_positions_for_view(&source, filtered.as_ref(), selected)
+            .into_iter()
+            .map(|position| position as usize)
             .collect::<Vec<_>>();
         let focused = positions.last().copied();
         if let Some(browser) = browser.upgrade() {
@@ -2860,14 +3478,12 @@ fn connect_selection(
 
 fn set_selections(pane: &Pane, positions: &[usize]) {
     pane.syncing_selection.set(true);
-    pane.selection.unselect_all();
-    for position in positions {
-        if let Some(position) =
-            view_position_for_source(&pane.model, pane.filtered_model.as_ref(), *position)
-        {
-            pane.selection.select_item(position, false);
-        }
-    }
+    let wanted = positions.iter().map(|position| *position as u32);
+    let rows = match &pane.filtered_model {
+        Some(filtered) => positions::translate_all(&pane.model, filtered, wanted),
+        None => wanted.collect(),
+    };
+    positions::replace_selection(&pane.selection, &rows);
     pane.syncing_selection.set(false);
 }
 

@@ -5891,3 +5891,17 @@ button.music-cover-button:focus-visible {
   outline-offset: -1px;
 }
 
+
+.grid-sections { padding: 10px 16px 18px; }
+.grid-section-heading {
+  color: @theme_text;
+  border-bottom: 1px solid alpha(@theme_border, 0.4);
+  padding: 3px 7px;
+  font-weight: 600;
+}
+.grid-section-heading button { color: @theme_dim_text; font-weight: 500; }
+.grid-section-tile { color: @theme_text; padding: 4px; border-radius: 8px; }
+.grid-header-actions .grid-browse-all { color: @theme_dim_text; padding: 0 8px; }
+.grid-section-tile:hover, .grid-section-tile:focus-visible, .grid-section-tile:checked {
+  background: alpha(@theme_accent, 0.14);
+}

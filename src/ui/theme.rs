@@ -20,10 +20,14 @@ thread_local! {
     static SOURCE_BUFFERS: RefCell<Vec<glib::WeakRef<sourceview5::Buffer>>> = const { RefCell::new(Vec::new()) };
 }
 
-const BUILTIN_THEMES: [(&str, &str); 8] = [
+const BUILTIN_THEMES: [(&str, &str); 9] = [
     (
         "azure-glow",
         include_str!("../../data/themes/azure-glow.toml"),
+    ),
+    (
+        "matcha-dark",
+        include_str!("../../data/themes/matcha-dark.toml"),
     ),
     (
         "tokyo-night",
@@ -152,7 +156,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             mode: "theme".to_owned(),
-            theme: "azure-glow".to_owned(),
+            theme: "matcha-wallpaper".to_owned(),
             single_click_previews: true,
             hover_previews: true,
             search_open_files_directly: false,
@@ -273,6 +277,8 @@ pub struct ThemeManager {
     themes: RefCell<Vec<Theme>>,
     preferences: RefCell<Preferences>,
     applied_tokens: RefCell<Option<ThemeTokens>>,
+    matcha_monitor: RefCell<Option<gio::FileMonitor>>,
+    pending_matcha_refresh: RefCell<Option<glib::SourceId>>,
     omarchy_available: bool,
     omarchy_monitor: RefCell<Option<gio::FileMonitor>>,
     pending_omarchy_refresh: RefCell<Option<glib::SourceId>>,
@@ -303,6 +309,16 @@ impl ThemeManager {
 
     pub(crate) fn load() -> Rc<Self> {
         let mut themes = builtins();
+        // Keep an explicit fixed dark option alongside the live palette.
+        if let Some(mut live) = themes
+            .iter()
+            .find(|theme| theme.id == "matcha-dark")
+            .cloned()
+        {
+            live.id = "matcha-wallpaper".into();
+            live.tokens.name = "Matcha Wallpaper".into();
+            themes.insert(0, live);
+        }
         themes.extend(load_custom_themes());
         let omarchy_available = load_omarchy_theme().is_some();
         let mut preferences = read_preferences().unwrap_or_default();
@@ -310,7 +326,7 @@ impl ThemeManager {
             preferences.theme = migrate_theme_id(&preferences.theme).to_owned();
         }
         if !themes.iter().any(|theme| theme.id == preferences.theme) {
-            preferences.theme = "azure-glow".to_owned();
+            preferences.theme = "matcha-dark".to_owned();
         }
         if preferences.mode == "omarchy" && !omarchy_available {
             preferences.mode = "theme".to_owned();
@@ -330,6 +346,8 @@ impl ThemeManager {
             themes: RefCell::new(themes),
             preferences: RefCell::new(preferences),
             applied_tokens: RefCell::new(None),
+            matcha_monitor: RefCell::new(None),
+            pending_matcha_refresh: RefCell::new(None),
             omarchy_available,
             omarchy_monitor: RefCell::new(None),
             pending_omarchy_refresh: RefCell::new(None),
@@ -349,6 +367,8 @@ impl ThemeManager {
         });
         manager.noctalia.borrow_mut().refresh();
         manager.install_provider();
+        manager.monitor_matcha();
+        manager.read_matcha();
         manager.apply_selected();
         manager.monitor_omarchy();
         manager.monitor_noctalia();
@@ -954,14 +974,34 @@ impl ThemeManager {
             .map(|theme| theme.tokens.clone())
     }
 
+    fn shows_matcha_style(&self) -> bool {
+        !self.follows_noctalia()
+            && !self.follows_omarchy()
+            && matches!(
+                self.selected_id().as_str(),
+                "matcha-dark" | "matcha-wallpaper"
+            )
+    }
+
     fn apply_tokens(&self, tokens: &ThemeTokens) {
-        self.provider.load_from_string(&format!(
-            "{}\nwindow, popover, .search-dialog, .search-filter-popover, .search-filter-panel, .app-modal-layer, .hermes-hover-card {{ font-size: {}px; }}\n",
-            tokens_css(tokens, self.interface_font()),
+        let mut css = tokens_css(tokens, self.interface_font());
+        let matcha = self.shows_matcha_style();
+        if matcha {
+            css.push_str(include_str!("../matcha-tokens.css"));
+            css.push_str(include_str!("../matcha-files.css"));
+        }
+        // Last, so the chosen text size also applies to the Matcha themes.
+        css.push_str(&format!(
+            "\nwindow, popover, .search-dialog, .search-filter-popover, .search-filter-panel, .app-modal-layer, .hermes-hover-card {{ font-size: {}px; }}\n",
             self.interface_font_size()
         ));
+        self.provider.load_from_string(&css);
         self.applied_tokens.replace(Some(tokens.clone()));
-        crate::assets::set_primary_icon_color(&tokens.accent);
+        if matcha {
+            crate::assets::set_primary_icon_color(&blend(&tokens.accent, "#eef2f8", 0.34));
+        } else {
+            crate::assets::set_primary_icon_color(&tokens.accent);
+        }
         crate::assets::set_text_icon_color(&tokens.text);
         crate::assets::set_on_accent_icon_color(on_accent_color(tokens));
         crate::assets::set_danger_icon_color(&tokens.danger);
@@ -981,6 +1021,69 @@ impl ThemeManager {
         if let Err(error) = result {
             tracing::warn!(%error, "unable to save theme preference");
         }
+    }
+
+    fn read_matcha(&self) -> bool {
+        let path = glib::user_config_dir().join("matcha/generated/hermes.toml");
+        let Ok(source) = fs::read_to_string(path) else {
+            return false;
+        };
+        let Some(tokens) = parse_matcha(&source) else {
+            return false;
+        };
+        let mut themes = self.themes.borrow_mut();
+        let Some(live) = themes.iter_mut().find(|t| t.id == "matcha-wallpaper") else {
+            return false;
+        };
+        if live.tokens == tokens {
+            return false;
+        }
+        live.tokens = tokens;
+        true
+    }
+
+    // Watch the directory so template replacements by atomic rename work.
+    // If generation has never run, watch the nearest existing ancestor.
+    fn monitor_matcha(self: &Rc<Self>) {
+        let path = glib::user_config_dir().join("matcha/generated/hermes.toml");
+        let Some(parent) = path.ancestors().skip(1).find(|p| p.is_dir()) else {
+            return;
+        };
+        let Ok(monitor) = gio::File::for_path(parent)
+            .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        monitor.connect_changed(move |_, file, other, _| {
+            let relevant = |f: &gio::File| f.path().is_some_and(|p| path.starts_with(p));
+            if !relevant(file) && !other.is_some_and(relevant) {
+                return;
+            }
+            let Some(manager) = weak.upgrade() else {
+                return;
+            };
+            if let Some(old) = manager.pending_matcha_refresh.borrow_mut().take() {
+                old.remove();
+            }
+            let weak = weak.clone();
+            let refresh = glib::timeout_add_local_once(Duration::from_millis(80), move || {
+                let Some(manager) = weak.upgrade() else {
+                    return;
+                };
+                manager.pending_matcha_refresh.borrow_mut().take();
+                manager.monitor_matcha();
+                if manager.read_matcha()
+                    && !manager.previewing.get()
+                    && manager.preferences.borrow().mode == "theme"
+                    && manager.selected_id() == "matcha-wallpaper"
+                {
+                    manager.apply_selected();
+                }
+            });
+            manager.pending_matcha_refresh.replace(Some(refresh));
+        });
+        self.matcha_monitor.replace(Some(monitor));
     }
 
     fn monitor_omarchy(self: &Rc<Self>) {
@@ -1327,6 +1430,13 @@ fn tokens_from_quattro(name: &str, source: &str) -> Option<ThemeTokens> {
 
 fn default_danger() -> String {
     "#e5484d".to_owned()
+}
+
+fn parse_matcha(source: &str) -> Option<ThemeTokens> {
+    let mut tokens: ThemeTokens = toml::from_str(source).ok()?;
+    validate_tokens(&tokens).ok()?;
+    tokens.name = "Matcha Wallpaper".into();
+    Some(tokens)
 }
 
 fn validate_tokens(tokens: &ThemeTokens) -> Result<(), &'static str> {

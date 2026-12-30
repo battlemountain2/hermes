@@ -101,6 +101,8 @@ pub enum BrowserEvent {
         positions: Vec<usize>,
         focused: usize,
     },
+    /// The view changed the selection itself and already shows it.
+    SelectionEdited,
     PreviewRequested {
         entry: FileEntry,
     },
@@ -714,14 +716,24 @@ impl Browser {
         self.state.borrow().selected_positions(depth)
     }
 
+    pub fn position_of_path(&self, depth: usize, path: &std::path::Path) -> Option<usize> {
+        self.state
+            .borrow()
+            .columns
+            .get(depth)?
+            .entries
+            .iter()
+            .position(|entry| entry.location.native_path() == Some(path))
+    }
+
     pub fn set_selection(&self, depth: usize, positions: &[usize], focused: Option<usize>) {
-        let mut state = self.state.borrow_mut();
-        if state.set_selection(depth, positions, focused) {
-            tracing::debug!(
-                depth,
-                selected = state.selected_entries().len(),
-                "selection changed"
-            );
+        let changed = self
+            .state
+            .borrow_mut()
+            .set_selection(depth, positions, focused);
+        if changed {
+            tracing::debug!(depth, selected = positions.len(), "selection changed");
+            self.emit(BrowserEvent::SelectionEdited);
         }
     }
 

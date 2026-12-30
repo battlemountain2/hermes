@@ -27,6 +27,7 @@ use super::{
     browser_modes::{BrowserDensity, BrowserMode, ModeViews},
     formatting::{self, Value},
     motion::{animations_enabled, emphasized_deceleration},
+    positions,
 };
 
 const COLUMN_WIDTH: i32 = 300;
@@ -264,7 +265,20 @@ pub struct BrowserView {
     state: Rc<ViewState>,
 }
 
+#[derive(Clone)]
+pub(super) struct WeakBrowserView(std::rc::Weak<ViewState>);
+
+impl WeakBrowserView {
+    pub(super) fn upgrade(&self) -> Option<BrowserView> {
+        self.0.upgrade().map(|state| BrowserView { state })
+    }
+}
+
 impl BrowserView {
+    pub(super) fn downgrade(&self) -> WeakBrowserView {
+        WeakBrowserView(Rc::downgrade(&self.state))
+    }
+
     pub fn new(source: Rc<dyn FileSource>, peek_behavior: PeekBehavior) -> Self {
         let columns_widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         columns_widget.add_css_class("columns");
@@ -325,6 +339,15 @@ impl BrowserView {
             .vscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
             .build();
+        // A path too long for the bar shows its end: the folder you are in.
+        breadcrumb_scroller
+            .hadjustment()
+            .connect_changed(|adjustment| {
+                let adjustment = adjustment.clone();
+                glib::idle_add_local_once(move || {
+                    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+                });
+            });
         let location_stack = gtk::Stack::builder()
             .hhomogeneous(false)
             .vhomogeneous(false)
@@ -595,6 +618,67 @@ impl BrowserView {
     pub fn new_folder_is_active(&self) -> bool {
         self.state.active_new_folder.borrow().is_some()
             || self.state.mode_views.borrow().new_folder_is_active()
+    }
+
+    /// What Quick Look browses: a multiple selection, or everything the
+    /// current view shows around the focused item. Remote items are left out.
+    pub(super) fn quick_look_context(&self) -> Option<super::matcha_quick_look::Context> {
+        let browser = &self.state.browser;
+        let (depth, _, focused) = browser.focused_item()?;
+        let start = focused.location.native_path()?.to_path_buf();
+        let selected = browser.selected_entries();
+        let (entries, follow) = if selected.len() > 1 {
+            (selected, None)
+        } else {
+            let entries = browser.column_entries(depth)?;
+            let shown = match self.view_mode() {
+                BrowserMode::Columns => self.state.columns.borrow().get(depth).map(|column| {
+                    let model = &column.filtered_model;
+                    positions::translate_all(model, &column.model, 0..model.n_items())
+                }),
+                _ => self
+                    .state
+                    .mode_views
+                    .borrow()
+                    .shown_positions(depth, &entries),
+            };
+            let entries = match shown {
+                Some(shown) => shown
+                    .into_iter()
+                    .filter_map(|position| entries.get(position as usize).cloned())
+                    .collect(),
+                None => entries,
+            };
+            (entries, Some(depth))
+        };
+        let mut paths: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| Some(entry.location.native_path()?.to_path_buf()))
+            .collect();
+        if !paths.contains(&start) {
+            paths = vec![start.clone()];
+        }
+        Some(super::matcha_quick_look::Context {
+            paths,
+            start,
+            follow,
+        })
+    }
+
+    /// Selects a file Quick Look moved to and brings it into view.
+    pub(super) fn reveal_path(&self, depth: usize, path: &std::path::Path) {
+        let browser = &self.state.browser;
+        let current = browser.focused_item();
+        if current
+            .is_some_and(|(at, _, entry)| at == depth && entry.location.native_path() == Some(path))
+        {
+            return;
+        }
+        let Some(position) = browser.position_of_path(depth, path) else {
+            return;
+        };
+        browser.select(depth, position);
+        self.state.mode_views.borrow().reveal(depth, position, path);
     }
 
     pub fn preview_occupied_width(&self, available: i32) -> i32 {
@@ -2885,13 +2969,13 @@ impl ViewState {
         let last = locations.len().saturating_sub(1);
         for (index, crumb) in locations.into_iter().enumerate() {
             if index > 0 && !(starts_at_root && index == 1) {
-                let separator = gtk::Label::new(Some("/"));
+                let separator = crate::assets::text_icon(crate::assets::icons::CHEVRON_RIGHT, 13);
                 separator.add_css_class("breadcrumb-separator");
                 self.breadcrumbs.append(&separator);
             }
 
             let label = if crumb == home {
-                "~".to_owned()
+                "Home".to_owned()
             } else {
                 crumb.display_name()
             };
@@ -3280,6 +3364,10 @@ impl ViewState {
                         column.presentation.show_empty();
                     } else {
                         column.presentation.show_content();
+                        if column.selection.selection().is_empty() && column.selection.n_items() > 0
+                        {
+                            column.list.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+                        }
                     }
                 }
             }
@@ -3337,10 +3425,11 @@ impl ViewState {
                 focused,
             } => {
                 if let Some(column) = self.columns.borrow().get(depth) {
-                    let filtered_positions: Vec<_> = positions
-                        .into_iter()
-                        .filter_map(|position| filtered_position_for_source(column, position))
-                        .collect();
+                    let filtered_positions = positions::translate_all(
+                        &column.model,
+                        &column.filtered_model,
+                        positions.into_iter().map(|position| position as u32),
+                    );
                     set_column_selections(column, &filtered_positions);
                     if let Some(focused) = filtered_position_for_source(column, focused) {
                         column
@@ -3367,7 +3456,7 @@ impl ViewState {
                     }
                 }
             }
-            BrowserEvent::PreviewRequested { .. } => {}
+            BrowserEvent::PreviewRequested { .. } | BrowserEvent::SelectionEdited => {}
             BrowserEvent::OpenRequested { location } => {
                 let handler = self.open_handler.borrow().clone();
                 if !handler.is_some_and(|handler| handler(location.clone())) {
@@ -3491,11 +3580,14 @@ impl ViewState {
             column.model.splice(0, column.model.n_items(), &labels);
             column.entry_count.set(snapshot.entries.len());
             set_filter_placeholder(column, snapshot.entries.len());
-            let positions = snapshot
-                .selected_positions
-                .into_iter()
-                .filter_map(|position| filtered_position_for_source(column, position))
-                .collect::<Vec<_>>();
+            let positions = positions::translate_all(
+                &column.model,
+                &column.filtered_model,
+                snapshot
+                    .selected_positions
+                    .into_iter()
+                    .map(|position| position as u32),
+            );
             set_column_selections(column, &positions);
         }
     }
@@ -3635,16 +3727,14 @@ impl ViewState {
                 return;
             }
             let filtered_positions = bitset_positions(&selection.selection());
-            let source_positions: Vec<_> = filtered_positions
-                .iter()
-                .filter_map(|position| {
-                    source_position_for_filtered(
-                        &source_for_selection,
-                        &filtered_for_selection,
-                        *position,
-                    )
-                })
-                .collect();
+            let source_positions: Vec<_> = positions::translate_all(
+                &filtered_for_selection,
+                &source_for_selection,
+                filtered_positions.iter().copied(),
+            )
+            .into_iter()
+            .map(|position| position as usize)
+            .collect();
             let changed_end = position.saturating_add(count);
             let focused = filtered_positions
                 .iter()
@@ -4850,14 +4940,7 @@ fn source_position_for_filtered(
     filtered: &gtk::FilterListModel,
     filtered_position: u32,
 ) -> Option<usize> {
-    let item = filtered.item(filtered_position)?;
-    (0..source.n_items())
-        .find(|position| {
-            source
-                .item(*position)
-                .is_some_and(|candidate| candidate == item)
-        })
-        .map(|position| position as usize)
+    positions::translate(filtered, source, filtered_position).map(|position| position as usize)
 }
 
 fn set_column_selection(column: &ColumnView, position: u32) {
@@ -4871,10 +4954,7 @@ fn set_column_selection(column: &ColumnView, position: u32) {
 
 fn set_column_selections(column: &ColumnView, positions: &[u32]) {
     column.syncing_selection.set(true);
-    column.selection.unselect_all();
-    for position in positions {
-        column.selection.select_item(*position, false);
-    }
+    positions::replace_selection(&column.selection, positions);
     column.syncing_selection.set(false);
 }
 
@@ -4886,13 +4966,11 @@ fn bitset_positions(bitset: &gtk::Bitset) -> Vec<u32> {
 }
 
 fn filtered_position_for_source(column: &ColumnView, source_position: usize) -> Option<u32> {
-    let item = column.model.item(source_position as u32)?;
-    (0..column.filtered_model.n_items()).find(|position| {
-        column
-            .filtered_model
-            .item(*position)
-            .is_some_and(|candidate| candidate == item)
-    })
+    positions::translate(
+        &column.model,
+        &column.filtered_model,
+        u32::try_from(source_position).ok()?,
+    )
 }
 
 #[expect(
@@ -7942,3 +8020,6 @@ mod formatting_tests;
 
 #[cfg(test)]
 mod transition_tests;
+
+#[cfg(test)]
+mod grid_tile_tests;

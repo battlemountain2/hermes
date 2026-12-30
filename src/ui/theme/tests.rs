@@ -487,6 +487,8 @@ fn noctalia_monitor_debounces_replacement_and_recovers_without_overriding_other_
         themes: RefCell::new(builtins()),
         preferences: RefCell::new(Preferences::default()),
         applied_tokens: RefCell::new(None),
+        matcha_monitor: RefCell::new(None),
+        pending_matcha_refresh: RefCell::new(None),
         omarchy_available: false,
         omarchy_monitor: RefCell::new(None),
         pending_omarchy_refresh: RefCell::new(None),
@@ -787,4 +789,13 @@ fn picker_tracks_atomic_preferences_new_custom_themes_and_font_changes() {
             .is_some_and(|tokens| tokens.name == "Paper")
     });
     assert!(manager.sync_picker_theme());
+}
+
+#[test]
+fn wallpaper_palette_rejects_partial_or_invalid_template_output() {
+    let source = include_str!("../../../data/themes/matcha-dark.toml");
+    let live = super::parse_matcha(source).expect("generated palette");
+    assert_eq!(live.name, "Matcha Wallpaper");
+    assert!(super::parse_matcha("name='partial'").is_none());
+    assert!(super::parse_matcha(&source.replace(&live.accent, "invalid-color")).is_none());
 }

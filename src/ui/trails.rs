@@ -49,7 +49,7 @@ impl TabBar {
             .vscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
             .vexpand(false)
-            .height_request(40)
+            .height_request(32)
             .overlay_scrolling(true)
             .build();
         root.add_css_class("tab-strip");
@@ -175,7 +175,8 @@ impl TabBar {
         let old_order: Vec<_> = previous.iter().map(|(_, item)| item.clone()).collect();
         let mut rendered = Vec::with_capacity(tabs.len());
         let mut rebuilt = 0usize;
-        self.root.set_visible(!tabs.is_empty());
+        self.root.set_visible(tabs.len() > 1);
+        self.new_button.set_visible(tabs.len() <= 1);
         for tab in &tabs {
             let existing = previous.iter().position(|(old, _)| {
                 old.id == tab.id
