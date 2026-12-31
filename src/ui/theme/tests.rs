@@ -258,6 +258,10 @@ fn font_choices_are_safe_and_legacy_sizes_default_to_thirteen() {
     assert_eq!(preferences.interface_font_size, 13);
     let css = super::tokens_css(&super::azure_tokens(), "sans");
     assert!(css.contains("font-family: sans-serif"));
+    let matcha_css = super::tokens_css(&super::azure_tokens(), "matcha");
+    assert!(matcha_css.contains(r#""Readex Pro""#));
+    assert!(matcha_css.contains(r#""Rubik""#));
+    assert!(matcha_css.contains(r#""Maple Mono Normal""#));
 }
 
 #[test]
@@ -331,7 +335,7 @@ theme = "azure-glow"
     assert!(!preferences.search_open_files_directly);
     assert_eq!(preferences.browser_mode, "columns");
     assert_eq!(preferences.browser_density, "compact");
-    assert_eq!(preferences.interface_font, "maple");
+    assert_eq!(preferences.interface_font, "matcha");
 }
 
 #[test]

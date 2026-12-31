@@ -247,14 +247,15 @@ fn default_browser_density() -> String {
 }
 
 fn default_interface_font() -> String {
-    "maple".to_owned()
+    "matcha".to_owned()
 }
 
 fn default_font_size() -> u32 {
     13
 }
 
-pub(super) const INTERFACE_FONTS: [(&str, &str); 4] = [
+pub(super) const INTERFACE_FONTS: [(&str, &str); 5] = [
+    ("matcha", "Matcha (Readex Pro)"),
     ("maple", "Maple Mono"),
     ("jetbrains", "JetBrains Mono"),
     ("sans", "System sans-serif"),
@@ -1555,14 +1556,25 @@ fn source_style_scheme_xml(tokens: &ThemeTokens) -> String {
 }
 
 fn tokens_css(tokens: &ThemeTokens, interface_font: &str) -> String {
-    let font_family = match normalized_font(interface_font) {
-        "jetbrains" => r#""JetBrains Mono", "JetBrainsMono Nerd Font", monospace"#,
-        "sans" => "sans-serif",
-        "mono" => "monospace",
-        _ => r#""Maple Mono Normal", "JetBrains Mono", monospace"#,
+    let selected = normalized_font(interface_font);
+    let font_rules = if selected == "matcha" {
+        r#"window, popover, .search-dialog, .search-filter-popover, .search-filter-panel, .app-modal-layer, .hermes-hover-card { font-family: "Readex Pro", "Noto Sans", sans-serif; }
+.preview-text, .preview-text text, .monospace, .search-filter-shortcut { font-family: "Maple Mono Normal", "Maple Mono", "JetBrains Mono", monospace; }
+.grid-thumbnail-value, .numeric, .tabular { font-family: "Rubik", "Readex Pro", sans-serif; font-feature-settings: "tnum" 1; }"#
+            .to_owned()
+    } else {
+        let font_family = match selected {
+            "jetbrains" => r#""JetBrains Mono", "JetBrainsMono Nerd Font", monospace"#,
+            "sans" => "sans-serif",
+            "mono" => "monospace",
+            _ => r#""Maple Mono Normal", "JetBrains Mono", monospace"#,
+        };
+        format!(
+            "window, popover, .search-dialog, .search-filter-popover, .search-filter-panel, .app-modal-layer, .hermes-hover-card, .preview-text, .preview-text text, .monospace, .search-filter-shortcut, .grid-thumbnail-value {{ font-family: {font_family}; }}"
+        )
     };
     format!(
-        "@define-color theme_bg {};\n@define-color theme_surface {};\n@define-color theme_text {};\n@define-color theme_accent {};\n@define-color theme_danger {};\n@define-color theme_muted {};\n@define-color theme_highlight {};\n@define-color theme_border {};\n@define-color theme_dim_text {};\nwindow, popover, .search-dialog, .search-filter-popover, .search-filter-panel, .app-modal-layer, .hermes-hover-card, .preview-text, .preview-text text, .monospace, .search-filter-shortcut, .grid-thumbnail-value {{ font-family: {}; }}\n@define-color theme_on_accent {};\n",
+        "@define-color theme_bg {};\n@define-color theme_surface {};\n@define-color theme_text {};\n@define-color theme_accent {};\n@define-color theme_danger {};\n@define-color theme_muted {};\n@define-color theme_highlight {};\n@define-color theme_border {};\n@define-color theme_dim_text {};\n{}\n@define-color theme_on_accent {};\n",
         tokens.background,
         tokens.surface,
         tokens.text,
@@ -1572,7 +1584,7 @@ fn tokens_css(tokens: &ThemeTokens, interface_font: &str) -> String {
         tokens.highlight,
         tokens.border,
         tokens.dim_text,
-        font_family,
+        font_rules,
         on_accent_color(tokens),
     )
 }

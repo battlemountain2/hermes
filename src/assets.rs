@@ -80,10 +80,12 @@ pub mod icons {
     pub const STAR_FILLED: &str = "strata-star-filled";
 }
 
-const FONT_VERSION: &str = "jetbrains-2.304-maple-7.9";
+const FONT_VERSION: &str = "matcha-readex-rubik-maple-1";
 const ICON_TEXTURE_CACHE_LIMIT: usize = 256;
 const JETBRAINS_MONO: &[u8] = include_bytes!("../data/fonts/JetBrainsMono[wght].ttf");
 const MAPLE_MONO: &[u8] = include_bytes!("../data/fonts/MapleMonoNormal[wght].ttf");
+const READEX_PRO: &[u8] = include_bytes!("../data/fonts/ReadexPro.ttf");
+const RUBIK: &[u8] = include_bytes!("../data/fonts/Rubik.ttf");
 
 struct PrimaryIcon {
     image: glib::WeakRef<gtk::Image>,
@@ -116,9 +118,13 @@ pub fn prepare() -> Result<(), Box<dyn std::error::Error>> {
 
     let jetbrains = font_directory.join("JetBrainsMono.ttf");
     let maple = font_directory.join("MapleMonoNormal.ttf");
+    let readex = font_directory.join("ReadexPro.ttf");
+    let rubik = font_directory.join("Rubik.ttf");
     write_if_changed(&jetbrains, JETBRAINS_MONO)?;
     write_if_changed(&maple, MAPLE_MONO)?;
-    register_application_fonts([jetbrains, maple])?;
+    write_if_changed(&readex, READEX_PRO)?;
+    write_if_changed(&rubik, RUBIK)?;
+    register_application_fonts([jetbrains, maple, readex, rubik])?;
 
     Ok(())
 }
