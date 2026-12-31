@@ -132,8 +132,37 @@ headerbar menubutton.header-action > button {
 headerbar .sidebar-toggle:hover,
 headerbar button.header-action:hover,
 headerbar menubutton.header-action > button:hover,
-headerbar button.header-action.active {
+headerbar button.header-action.active,
+headerbar button.header-action:checked {
   background: alpha(@theme_muted, 0.62);
+}
+
+headerbar button.workspace-mode-toggle {
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  border-radius: 7px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 5px;
+}
+
+headerbar button.workspace-mode-toggle:hover {
+  background: alpha(@theme_muted, 0.50);
+}
+
+headerbar button.workspace-mode-toggle:checked {
+  background: alpha(@theme_muted, 0.55);
+  border: none;
+  box-shadow: none;
+  color: @theme_text;
+  font-weight: 500;
+  padding: 4px 9px;
+}
+
+headerbar button.workspace-mode-toggle:checked:hover {
+  background: alpha(@theme_muted, 0.72);
 }
 
 headerbar .sidebar-toggle:active,
@@ -176,6 +205,7 @@ headerbar menubutton.header-action > button image {
 headerbar button.header-action:hover,
 headerbar button.header-action:active,
 headerbar button.header-action.active,
+headerbar button.header-action:checked,
 headerbar button.header-action:focus-visible,
 headerbar menubutton.header-action > button:hover,
 headerbar menubutton.header-action > button:active,
@@ -187,6 +217,7 @@ headerbar menubutton.header-action > button:focus-visible {
 headerbar button.header-action:hover image,
 headerbar button.header-action:active image,
 headerbar button.header-action.active image,
+headerbar button.header-action:checked image,
 headerbar button.header-action:focus-visible image,
 headerbar menubutton.header-action > button:hover image,
 headerbar menubutton.header-action > button:active image,
