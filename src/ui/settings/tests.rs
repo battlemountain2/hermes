@@ -88,7 +88,7 @@ fn desktop_fonts_and_shortcuts_have_live_controls_and_scrollable_pages() {
         .expect(
             "expected test value from row .last_child() .unwrap() .downcast::<gtk::DropDown>()",
         );
-    family.set_selected(2);
+    family.set_selected(3);
     assert_eq!(manager.interface_font(), "sans");
     let size_row = row
         .next_sibling()
@@ -106,7 +106,7 @@ fn desktop_fonts_and_shortcuts_have_live_controls_and_scrollable_pages() {
         .downcast::<gtk::Button>()
         .expect("expected test value from fonts .last_child() .unwrap() .downcast::<gtk::Button>()")
         .emit_clicked();
-    assert_eq!(manager.interface_font(), "maple");
+    assert_eq!(manager.interface_font(), "matcha");
     assert_eq!(manager.interface_font_size(), 13);
     assert_eq!(family.selected(), 0);
     assert_eq!(size.value_as_int(), 13);

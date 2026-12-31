@@ -17,17 +17,20 @@
  *     .matcha-glass, add .matcha-solid, no restart.
  */
 
-/* ---------- base type: Geist UI, Maple Mono numbers/paths ---------- */
+/* ---------- base type: Readex Pro UI, Rubik numbers, Maple Mono code/paths ---------- */
 window, popover, .search-dialog, .search-filter-popover, .search-filter-panel,
 .app-modal-layer, .hermes-hover-card {
-  font-family: "Geist", "Noto Sans", sans-serif;
+  font-family: "Readex Pro", "Noto Sans", sans-serif;
   font-size: 13px;
   color: @matcha_text;
 }
 .monospace, .preview-text, .preview-text text,
-.search-filter-shortcut, .grid-thumbnail-value,
-.matcha-numeric, .matcha-path {
+.search-filter-shortcut, .matcha-path {
   font-family: "Maple Mono", "Maple Mono Normal", monospace;
+  font-feature-settings: "tnum" 1;
+}
+.grid-thumbnail-value, .matcha-numeric, .numeric, .tabular {
+  font-family: "Rubik", "Readex Pro", sans-serif;
   font-feature-settings: "tnum" 1;
 }
 

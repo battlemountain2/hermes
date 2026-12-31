@@ -1561,7 +1561,7 @@ fn fonts_page(manager: Rc<ThemeManager>) -> gtk::Widget {
         .unwrap_or(0);
     let (row, family) = settings_choice(
         "Interface font",
-        "Bundled monospace fonts or your system's default font. Updates immediately.",
+        "Bundled Matcha and monospace fonts or your system's default font. Updates immediately.",
         &names,
         selected as u32,
     );
@@ -1603,7 +1603,7 @@ fn fonts_page(manager: Rc<ThemeManager>) -> gtk::Widget {
     let weak_family = family.downgrade();
     let weak_size = size.downgrade();
     reset.connect_clicked(move |_| {
-        manager.set_interface_font("maple");
+        manager.set_interface_font("matcha");
         manager.set_interface_font_size(13);
         if let Some(family) = weak_family.upgrade() {
             family.set_selected(0);
