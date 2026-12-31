@@ -397,7 +397,27 @@ fn desktop_context_menu_copies_single_and_multiple_files_to_clipboard() {
     click.emit_by_name::<()>("pressed", &[&1i32, &12.0f64, &12.0f64]);
     pump();
     let copy = menu_button(parent.upcast_ref(), "Copy").expect("Clipboard Copy action");
-    assert!(copy.is_visible());
+    let wait_deadline = Instant::now() + Duration::from_millis(800);
+    while !copy.is_visible() && Instant::now() < wait_deadline {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let parent_states: Vec<_> = std::iter::successors(copy.parent(), |w| w.parent())
+        .map(|w| {
+            format!(
+                "{}:{}:{}",
+                w.type_().name(),
+                w.property::<bool>("visible"),
+                w.is_visible()
+            )
+        })
+        .collect();
+    assert!(
+        copy.is_visible(),
+        "copy not visible (visible={}, mapped={}, ancestors={parent_states:?})",
+        copy.property::<bool>("visible"),
+        copy.is_mapped(),
+    );
     assert!(
         menu_button(parent.upcast_ref(), "Copy to…")
             .expect("expected test value from menu_button(parent.upcast_ref(), \"Copy to…\")")
