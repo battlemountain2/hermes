@@ -715,13 +715,10 @@ impl BrowserView {
         }
         let parent = self.state.overlay.root().and_downcast::<gtk::Window>();
         let browser = self.state.browser.clone();
-        let dialog = super::batch_rename::BatchRenameDialog::new(
-            parent.as_ref(),
-            entries,
-            move |renames| {
+        let dialog =
+            super::batch_rename::BatchRenameDialog::new(parent.as_ref(), entries, move |renames| {
                 browser.batch_rename(renames);
-            },
-        );
+            });
         dialog.present();
         true
     }
@@ -3513,8 +3510,11 @@ impl ViewState {
                         column.presentation.show_content();
                     }
                     for insertion in insertions {
-                        let items: Vec<_> =
-                            insertion.entries.iter().map(entry_row::EntryRowObject::from_entry).collect();
+                        let items: Vec<_> = insertion
+                            .entries
+                            .iter()
+                            .map(entry_row::EntryRowObject::from_entry)
+                            .collect();
                         column.model.splice(insertion.position as u32, 0, &items);
                     }
                     let count = column.entry_count.get() + entry_count;
@@ -3531,7 +3531,10 @@ impl ViewState {
                     if !entries.is_empty() {
                         column.presentation.show_content();
                     }
-                    let items: Vec<_> = entries.iter().map(entry_row::EntryRowObject::from_entry).collect();
+                    let items: Vec<_> = entries
+                        .iter()
+                        .map(entry_row::EntryRowObject::from_entry)
+                        .collect();
                     let syncing = column.syncing_selection.replace(true);
                     column.model.splice(0, column.model.n_items(), &items);
                     column.syncing_selection.set(syncing);
@@ -4583,7 +4586,7 @@ impl ViewState {
                 }
                 true
             });
-            if !selected.equals(&*marquee_last_for_update.borrow()) {
+            if !selected.equals(&marquee_last_for_update.borrow()) {
                 marquee_last_for_update.replace(selected.copy());
                 let mask = gtk::Bitset::new_range(0, selection_for_marquee.n_items());
                 selection_for_marquee.set_selection(&selected, &mask);
@@ -5354,8 +5357,11 @@ pub(super) fn install_folder_context_menu(
         .build();
     popover.add_css_class("folder-context-popover");
 
-    let add_favorite =
-        item_context_option(crate::assets::icons::PIN, "Add Current Folder to Favorites", "");
+    let add_favorite = item_context_option(
+        crate::assets::icons::PIN,
+        "Add Current Folder to Favorites",
+        "",
+    );
     let new_folder =
         item_context_option(crate::assets::icons::FOLDER, "New Folder", "Ctrl+Shift+N");
     let new_file = item_context_option(crate::assets::icons::DOCUMENTS, "New File…", "Ctrl+Alt+N");
@@ -6433,17 +6439,18 @@ pub(super) fn install_item_context_menu(
                     open_label.set_text("Open folder");
                     let show_sync = options.music && !in_trash && folder_is_music_path(&entry);
                     open_in_hermes_player.set_visible(show_sync);
-                    if options.music && !in_trash && !show_sync
+                    if options.music
+                        && !in_trash
+                        && !show_sync
                         && let Some(dir_path) = entry.location.native_path().map(Path::to_path_buf)
                     {
                         let weak_btn = open_in_hermes_player.downgrade();
                         let weak_pop = weak_popover.clone();
                         glib::MainContext::default().spawn_local(async move {
-                            let has_audio = gio::spawn_blocking(move || {
-                                folder_contains_audio(&dir_path)
-                            })
-                            .await
-                            .unwrap_or(false);
+                            let has_audio =
+                                gio::spawn_blocking(move || folder_contains_audio(&dir_path))
+                                    .await
+                                    .unwrap_or(false);
                             if has_audio
                                 && let Some(pop) = weak_pop.upgrade()
                                 && pop.is_visible()
@@ -6669,7 +6676,8 @@ fn trash_file_entry(file: gio::File, info: &gio::FileInfo) -> FileEntry {
         _ => EntryKind::Other,
     };
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
         location: location_for_gio_file(&file),
         native_name: info.name().into_os_string(),
         display_name: info.display_name().to_string(),

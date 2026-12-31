@@ -1048,7 +1048,10 @@ fn compare_sort_keys(
         SortKey::Name => {
             let cmp = left.name_lower.cmp(&right.name_lower);
             if cmp == Ordering::Equal {
-                super::music_order::natural_name(&left_entry.display_name, &right_entry.display_name)
+                super::music_order::natural_name(
+                    &left_entry.display_name,
+                    &right_entry.display_name,
+                )
             } else {
                 // Use natural sort when either name contains digits so "file2" < "file10".
                 if left_entry.display_name.bytes().any(|b| b.is_ascii_digit())
@@ -1068,7 +1071,10 @@ fn compare_sort_keys(
             .cmp(&right_entry.kind)
             .then_with(|| left.ext_lower.cmp(&right.ext_lower))
             .then_with(|| {
-                super::music_order::natural_name(&left_entry.display_name, &right_entry.display_name)
+                super::music_order::natural_name(
+                    &left_entry.display_name,
+                    &right_entry.display_name,
+                )
             }),
         SortKey::Size => left
             .size_rank
@@ -1112,7 +1118,14 @@ fn sort_entries_with_keys(entries: &mut [FileEntry], preferences: ViewPreference
                 MetadataValue::Unknown => (1, 0),
                 MetadataValue::Unavailable => (2, 0),
             };
-            (entry.is_directory(), entry.display_name.as_str(), sr, sv, mr, mv)
+            (
+                entry.is_directory(),
+                entry.display_name.as_str(),
+                sr,
+                sv,
+                mr,
+                mv,
+            )
         })
         .collect();
     let threads = std::thread::available_parallelism()
@@ -1120,15 +1133,20 @@ fn sort_entries_with_keys(entries: &mut [FileEntry], preferences: ViewPreference
         .unwrap_or(2);
     let chunk_size = raw_inputs.len().div_ceil(threads);
     let mut keys: Vec<ParallelSortKey> = Vec::with_capacity(raw_inputs.len());
-    let mut chunk_results: Vec<Vec<ParallelSortKey>> =
-        (0..raw_inputs.chunks(chunk_size).len()).map(|_| Vec::new()).collect();
+    let mut chunk_results: Vec<Vec<ParallelSortKey>> = (0..raw_inputs.chunks(chunk_size).len())
+        .map(|_| Vec::new())
+        .collect();
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for (chunk, slot) in raw_inputs.chunks(chunk_size).zip(chunk_results.iter_mut()) {
             handles.push(scope.spawn(move || {
                 slot.reserve(chunk.len());
                 for &(is_dir, name, size_rank, size_val, mod_rank, mod_val) in chunk {
-                    let dir_rank = if preferences.folders_first { !is_dir } else { false };
+                    let dir_rank = if preferences.folders_first {
+                        !is_dir
+                    } else {
+                        false
+                    };
                     let ext_lower = if preferences.sort_key == SortKey::Type {
                         std::path::Path::new(name)
                             .extension()
@@ -1137,11 +1155,12 @@ fn sort_entries_with_keys(entries: &mut [FileEntry], preferences: ViewPreference
                     } else {
                         None
                     };
-                    let name_lower = if matches!(preferences.sort_key, SortKey::Name | SortKey::Type) {
-                        name.to_ascii_lowercase()
-                    } else {
-                        String::new()
-                    };
+                    let name_lower =
+                        if matches!(preferences.sort_key, SortKey::Name | SortKey::Type) {
+                            name.to_ascii_lowercase()
+                        } else {
+                            String::new()
+                        };
                     slot.push(ParallelSortKey {
                         dir_rank,
                         ext_lower,

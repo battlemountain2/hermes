@@ -45,7 +45,9 @@ pub fn show_shortcuts_window(parent: &impl IsA<gtk::Window>) {
     section.append(&view_group);
 
     // Search & Music group
-    let search_group = gtk::ShortcutsGroup::builder().title("Search & Music").build();
+    let search_group = gtk::ShortcutsGroup::builder()
+        .title("Search & Music")
+        .build();
     add_shortcut(&search_group, "Global search / Omnibar", "<Primary>k");
     add_shortcut(&search_group, "Music search", "<Primary><Shift>k");
     add_shortcut(&search_group, "Filter current folder", "<Primary>f");
@@ -71,7 +73,11 @@ pub fn show_shortcuts_window(parent: &impl IsA<gtk::Window>) {
     add_shortcut(&ops_group, "Move to other pane (split view)", "F6");
     add_shortcut(&ops_group, "Invert selection", "<Primary><Shift>i");
     add_shortcut(&ops_group, "Open in Terminal", "F4");
-    add_shortcut(&ops_group, "Open in Terminal (alternative)", "<Primary><Alt>t");
+    add_shortcut(
+        &ops_group,
+        "Open in Terminal (alternative)",
+        "<Primary><Alt>t",
+    );
     add_shortcut(&ops_group, "New folder", "<Primary><Shift>n");
     add_shortcut(&ops_group, "New empty file", "<Primary><Alt>n");
     add_shortcut(&ops_group, "Rename / Batch Rename", "F2");
@@ -85,7 +91,11 @@ pub fn show_shortcuts_window(parent: &impl IsA<gtk::Window>) {
     // General group
     let gen_group = gtk::ShortcutsGroup::builder().title("General").build();
     add_shortcut(&gen_group, "Keyboard shortcuts", "F1");
-    add_shortcut(&gen_group, "Keyboard shortcuts (alternative)", "<Primary>question");
+    add_shortcut(
+        &gen_group,
+        "Keyboard shortcuts (alternative)",
+        "<Primary>question",
+    );
     add_shortcut(&gen_group, "Preferences", "<Primary>comma");
     add_shortcut(&gen_group, "Quit", "<Primary>q");
     section.append(&gen_group);

@@ -169,7 +169,8 @@ fn late_album_metadata_updates_folder_and_peek_snapshots() {
 #[test]
 fn deleted_trash_entries_refresh_the_trash_root() {
     let entry = crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
         location: Location::uri("trash:///photo.jpg"),
         native_name: "photo.jpg".into(),
         display_name: "photo.jpg".into(),
@@ -661,7 +662,8 @@ impl FileSource for WatchingFileSource {
             request_id: request.id,
             entries: vec![crate::model::FileEntry(std::rc::Rc::new(
                 crate::model::FileEntryInner {
-                    music_tags: None, trash_info: None,
+                    music_tags: None,
+                    trash_info: None,
                     location: Location::local("/fixture/child"),
                     native_name: OsString::from("child"),
                     display_name: "child".into(),
@@ -738,7 +740,8 @@ impl FileSource for RetryFileSource {
                 request_id: request.id,
                 entries: vec![crate::model::FileEntry(std::rc::Rc::new(
                     crate::model::FileEntryInner {
-                        music_tags: None, trash_info: None,
+                        music_tags: None,
+                        trash_info: None,
                         location: Location::local("/fixture/recovered"),
                         native_name: OsString::from("recovered"),
                         display_name: "recovered".into(),
@@ -780,7 +783,8 @@ impl FileSource for FilePreviewSource {
             request_id: request.id,
             entries: vec![crate::model::FileEntry(std::rc::Rc::new(
                 crate::model::FileEntryInner {
-                    music_tags: None, trash_info: None,
+                    music_tags: None,
+                    trash_info: None,
                     location: Location::local("/fixture/example.conf"),
                     native_name: OsString::from("example.conf"),
                     display_name: "example.conf".into(),
@@ -807,7 +811,8 @@ impl FileSource for FakeFileSource {
             request_id: request.id,
             entries: vec![crate::model::FileEntry(std::rc::Rc::new(
                 crate::model::FileEntryInner {
-                    music_tags: None, trash_info: None,
+                    music_tags: None,
+                    trash_info: None,
                     location: Location::local("/fixture/child"),
                     native_name: OsString::from("child"),
                     display_name: "child".into(),
@@ -866,7 +871,8 @@ fn filesystem_notifications_update_the_affected_column_incrementally() {
         .expect("the directory watcher should be installed");
     callback(DirectoryChange::Upsert(crate::model::FileEntry(
         std::rc::Rc::new(crate::model::FileEntryInner {
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
             location: Location::local("/fixture/added"),
             native_name: OsString::from("added"),
             display_name: "added".into(),
@@ -1521,7 +1527,8 @@ fn external_selection_notifies_the_view_without_activating_or_previewing_files()
             kind: EntryKind::File,
             size: MetadataValue::Unknown,
             modified_unix_seconds: MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }))
     };
     browser.handle_directory_event(DirectoryEvent::Batch {
@@ -1647,7 +1654,8 @@ fn test_entry(name: &str) -> FileEntry {
         kind: EntryKind::File,
         size: MetadataValue::Known(100),
         modified_unix_seconds: MetadataValue::Known(1_700_000_000),
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     }))
 }
 
@@ -1671,16 +1679,19 @@ fn test_invert_selection_flips_selected_items() {
     assert_eq!(browser.selected_positions(0), vec![1, 3]);
 }
 
+type RecordedCallback = (OperationRequestId, Rc<dyn Fn(OperationEvent)>);
+type RecordedPaste = (Location, Vec<Location>, Vec<Option<String>>, bool);
+
 #[derive(Default)]
 struct UndoRecordingOps {
-    callbacks: RefCell<Vec<(OperationRequestId, Rc<dyn Fn(OperationEvent)>)>>,
+    callbacks: RefCell<Vec<RecordedCallback>>,
     deletes: RefCell<Vec<(Vec<Location>, bool)>>,
     restores: RefCell<Vec<Vec<Location>>>,
-    pastes: RefCell<Vec<(Location, Vec<Location>, Vec<Option<String>>, bool)>>,
+    pastes: RefCell<Vec<RecordedPaste>>,
 }
 
 impl UndoRecordingOps {
-    fn callback(&self, index: usize) -> (OperationRequestId, Rc<dyn Fn(OperationEvent)>) {
+    fn callback(&self, index: usize) -> RecordedCallback {
         self.callbacks.borrow()[index].clone()
     }
 }

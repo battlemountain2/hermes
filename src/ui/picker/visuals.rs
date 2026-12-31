@@ -188,7 +188,8 @@ pub(super) fn entry(file: &gio::File, info: &gio::FileInfo) -> Option<FileEntry>
         },
         size: MetadataValue::Known(info.size().max(0) as u64),
         modified_unix_seconds: MetadataValue::Unknown,
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     })))
 }
 

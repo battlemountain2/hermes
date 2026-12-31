@@ -21,7 +21,8 @@ fn desktop_office_layout_reuses_document_reader_and_fallback_explains_missing_re
         .build();
     window.present();
     let entry = FileEntry(Rc::new(crate::model::FileEntryInner {
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
         location: crate::model::Location::local("/generated/Presentation.PPTX"),
         native_name: "Presentation.PPTX".into(),
         display_name: "Presentation.PPTX".into(),

@@ -38,7 +38,8 @@ fn entry(location: &Location, name: &str, kind: EntryKind) -> FileEntry {
         kind,
         size: MetadataValue::Known(4),
         modified_unix_seconds: MetadataValue::Unknown,
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     }))
 }
 

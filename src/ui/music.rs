@@ -1775,7 +1775,8 @@ pub(super) fn file_entry(track: &Track) -> FileEntry {
         kind: EntryKind::File,
         size: MetadataValue::Unknown,
         modified_unix_seconds: MetadataValue::Unknown,
-        music_tags: Some(track.tags.clone()), trash_info: None,
+        music_tags: Some(track.tags.clone()),
+        trash_info: None,
     }))
 }
 
@@ -1922,7 +1923,8 @@ fn album_factory(state: std::rc::Weak<State>) -> gtk::SignalListItemFactory {
             kind: EntryKind::Directory,
             size: MetadataValue::Unknown,
             modified_unix_seconds: MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }));
         super::thumbnail::set_thumbnail_or_icon(&cover, &entry, icons::MUSIC, 42, 48);
     });

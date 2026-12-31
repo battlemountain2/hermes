@@ -346,7 +346,8 @@ fn desktop_visible_thumbnails_share_decoding_and_hidden_tabs_wait_until_shown() 
             kind: crate::model::EntryKind::File,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }))
     };
     let same = entry("same.png");

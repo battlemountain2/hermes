@@ -631,7 +631,10 @@ fn artist_folders_use_album_cover_one_level_down() {
     assert_eq!(folder_album_art(&fixture.0).expect("artist art").0, cover);
     // A direct artist image wins over the album cover.
     let artist = fixture.write("artist.jpg", b"artist");
-    assert_eq!(folder_album_art(&fixture.0).expect("artist image").0, artist);
+    assert_eq!(
+        folder_album_art(&fixture.0).expect("artist image").0,
+        artist
+    );
 }
 
 #[test]
@@ -923,7 +926,8 @@ fn desktop_thumbnails_persist_and_reload_after_the_memory_cache_is_cleared() {
         kind: crate::model::EntryKind::File,
         size: crate::model::MetadataValue::Unknown,
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     }));
     let image = gtk::Image::new();
     let window = gtk::Window::builder().child(&image).build();
@@ -1009,7 +1013,8 @@ fn desktop_office_icons_render_and_reload_from_the_persistent_cache() {
                     .len(),
             ),
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }));
         super::set_thumbnail_or_icon(&image, &entry, crate::assets::icons::DOCUMENTS, 32, 96);
         let cache_file = super::disk::root().join(

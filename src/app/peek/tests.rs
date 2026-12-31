@@ -7,7 +7,8 @@ use crate::model::{EntryKind, MetadataValue};
 
 fn entry() -> FileEntry {
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
         location: Location::local("/home/project/child"),
         native_name: OsString::from("child"),
         display_name: "child".into(),

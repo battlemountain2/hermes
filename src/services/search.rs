@@ -65,7 +65,8 @@ impl SearchItem {
     pub(crate) fn file_entry(&self) -> crate::model::FileEntry {
         use crate::model::{EntryKind, FileEntry, FileEntryInner, Location, MetadataValue};
         FileEntry(std::rc::Rc::new(FileEntryInner {
-            music_tags: self.music_tags.clone(), trash_info: None,
+            music_tags: self.music_tags.clone(),
+            trash_info: None,
             location: Location::local(&self.path),
             native_name: self.path.file_name().unwrap_or_default().to_owned(),
             display_name: self.name.clone(),
