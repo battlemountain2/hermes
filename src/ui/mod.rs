@@ -48,6 +48,7 @@ fn initialize_stores(application: &gtk::Application) {
     initialize_music(application);
     initialize_saved_searches(application);
     initialize_ratings(application);
+    initialize_tags(application);
 }
 
 pub(crate) fn initialize_saved_searches(application: &gtk::Application) {
@@ -66,6 +67,16 @@ pub(crate) fn initialize_ratings(application: &gtk::Application) {
     application.connect_shutdown(move |_| {
         if let Err(error) = store.flush(std::time::Duration::from_secs(1)) {
             tracing::warn!("Ratings changes did not finish cleanly before shutdown: {error}");
+        }
+    });
+}
+
+pub(crate) fn initialize_tags(application: &gtk::Application) {
+    use gtk::prelude::*;
+    let store = crate::services::tags::Store::shared();
+    application.connect_shutdown(move |_| {
+        if let Err(error) = store.flush(std::time::Duration::from_secs(1)) {
+            tracing::warn!("Tags changes did not finish cleanly before shutdown: {error}");
         }
     });
 }

@@ -754,3 +754,49 @@ window.hermes-app-picker button.suggested-action:disabled {
   color: alpha(@matcha_dim_text, 0.55);
   border-color: alpha(@matcha_border, 0.35);
 }
+
+/* Color tags (live @matcha_tag_* tokens) */
+.tag-dots-inline {
+  margin-left: 4px;
+  margin-right: 4px;
+}
+.tag-dots-card {
+  margin-top: 2px;
+}
+.tag-dot-pill {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 999px;
+}
+.item-context-tags-row {
+  padding: 5px 12px 6px 12px;
+}
+.tag-dot-btn {
+  min-width: 18px;
+  min-height: 18px;
+  padding: 2px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1.5px solid transparent;
+  box-shadow: none;
+}
+.tag-dot-btn:hover {
+  background: alpha(@matcha_text, 0.08);
+}
+.tag-dot-btn.active {
+  border-color: @matcha_text;
+  background: alpha(@matcha_text, 0.10);
+}
+.tag-dot-btn-swatch {
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 999px;
+}
+.preview-tags-bar {
+  padding: 6px 12px 8px 12px;
+  border-bottom: 1px solid alpha(@matcha_border, 0.35);
+}
+.drop-destination.spring-ready {
+  background: alpha(@matcha_accent, 0.22);
+  border-color: @matcha_accent;
+}

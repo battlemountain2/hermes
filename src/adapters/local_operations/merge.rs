@@ -432,6 +432,11 @@ fn relocate(source: &gio::File, target: &gio::File) {
         {
             tracing::warn!(%error, "Unable to update moved rating references");
         }
+        if let Err(error) =
+            crate::services::tags::Store::shared().relocate(from.clone(), to.clone())
+        {
+            tracing::warn!(%error, "Unable to update moved tag references");
+        }
         crate::services::FolderViewStore::shared()
             .relocate(&from.to_string_lossy(), &to.to_string_lossy());
     }

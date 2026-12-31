@@ -157,6 +157,10 @@ fn present_target(
         true
     }));
     let split_view = super::split_view::SplitView::new(browser.clone(), browser_right.clone());
+    let split_for_tags = split_view.clone();
+    preview.set_tags_change_handler(Rc::new(move || {
+        split_for_tags.active_browser().refresh_visible_tags();
+    }));
     let quick_look = super::quick_look::QuickLookModal::new();
     let split_for_ql_next = split_view.clone();
     let split_for_ql_prev = split_view.clone();
