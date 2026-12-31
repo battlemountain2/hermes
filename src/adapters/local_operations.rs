@@ -185,6 +185,8 @@ impl OperationProvider for LocalOperationProvider {
                             .relocate(from.to_path_buf(), to.clone());
                         let _ = crate::services::ratings::Store::shared()
                             .relocate(from.to_path_buf(), to.clone());
+                        let _ = crate::services::tags::Store::shared()
+                            .relocate(from.to_path_buf(), to.clone());
                         crate::services::FolderViewStore::shared()
                             .relocate(&from.to_string_lossy(), &to.to_string_lossy());
                     }

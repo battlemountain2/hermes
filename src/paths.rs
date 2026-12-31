@@ -81,6 +81,10 @@ pub(crate) fn ratings_file() -> PathBuf {
     data_dir().join("ratings-v1.json")
 }
 
+pub(crate) fn tags_file() -> PathBuf {
+    data_dir().join("tags-v1.json")
+}
+
 pub(crate) fn saved_searches_file() -> PathBuf {
     data_dir().join("saved-searches").join("queries-v1.json")
 }

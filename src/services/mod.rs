@@ -15,6 +15,7 @@ pub(crate) mod ratings;
 pub(crate) mod saved_searches;
 pub(crate) mod search;
 pub(crate) mod table;
+pub(crate) mod tags;
 mod trails;
 pub(crate) mod undo;
 pub(crate) mod waveform;

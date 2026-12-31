@@ -696,6 +696,10 @@ impl BrowserView {
         }
     }
 
+    pub(super) fn refresh_visible_tags(&self) {
+        self.state.refresh_visible_tags();
+    }
+
     pub fn set_operation_provider(&self, provider: Rc<dyn OperationProvider>) {
         self.state.browser.set_operation_provider(provider);
     }
@@ -1395,6 +1399,32 @@ impl ViewState {
             }
         }
         self.notify_density_change();
+    }
+
+    fn refresh_visible_tags(&self) {
+        for (depth, column) in self.columns.borrow().iter().enumerate() {
+            for bound in column.bound_rows.borrow().iter() {
+                let (Some(item), Some(row)) = (bound.item.upgrade(), bound.row.upgrade()) else {
+                    continue;
+                };
+                let Some(tags) = super::browser_modes::descendant_with_class(
+                    row.upcast_ref(),
+                    "tag-dots-inline",
+                )
+                .and_downcast::<gtk::Box>() else {
+                    continue;
+                };
+                let path = source_position_for_filtered(
+                    &column.model,
+                    &column.filtered_model,
+                    item.position(),
+                )
+                .and_then(|pos| self.browser.entry_at(depth, pos))
+                .and_then(|entry| entry.location.native_path().map(Path::to_path_buf));
+                update_tag_dots(&tags, path.as_deref());
+            }
+        }
+        self.mode_views.borrow().refresh_tags();
     }
 
     fn refresh_column_icon_size(&self, size: i32) {
@@ -4052,6 +4082,7 @@ impl ViewState {
             let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             spacer.add_css_class("file-row-spacer");
             spacer.set_hexpand(true);
+            let tags = tag_dots_container("tag-dots-inline");
             let size = gtk::Label::new(None);
             size.add_css_class("file-size");
             size.set_xalign(1.0);
@@ -4062,6 +4093,7 @@ impl ViewState {
             row.append(&label);
             row.append(&rename);
             row.append(&spacer);
+            row.append(&tags);
             row.append(&size);
             row.append(&chevron);
             let hovered_item = item.downgrade();
@@ -4185,6 +4217,9 @@ impl ViewState {
                     )
                     .and_then(|position| state.browser.entry_at(depth, position));
                     if let Some(entry) = entry.filter(|e| e.is_directory()) {
+                        if let Some(row) = target.widget() {
+                            row.add_css_class("spring-ready");
+                        }
                         let weak_state = Rc::downgrade(&state);
                         let nav_loc = entry.location.clone();
                         let timer_handle = spring_timer_enter.clone();
@@ -4215,6 +4250,7 @@ impl ViewState {
                 }
                 if let Some(row) = target.widget() {
                     row.remove_css_class("drop-destination");
+                    row.remove_css_class("spring-ready");
                 }
             });
             let weak_state_for_accept = weak_state.clone();
@@ -4252,6 +4288,7 @@ impl ViewState {
                 }
                 if let Some(row) = target.widget() {
                     row.remove_css_class("drop-destination");
+                    row.remove_css_class("spring-ready");
                 }
                 let Some(dropped_item) = dropped_item.upgrade() else {
                     return false;
@@ -4377,7 +4414,10 @@ impl ViewState {
             let Some(spacer) = rename.next_sibling().and_downcast::<gtk::Box>() else {
                 return;
             };
-            let Some(size) = spacer.next_sibling().and_downcast::<gtk::Label>() else {
+            let Some(tags) = spacer.next_sibling().and_downcast::<gtk::Box>() else {
+                return;
+            };
+            let Some(size) = tags.next_sibling().and_downcast::<gtk::Label>() else {
                 return;
             };
             let Some(chevron) = size.next_sibling().and_downcast::<gtk::Image>() else {
@@ -4432,6 +4472,7 @@ impl ViewState {
                 chevron.set_visible(false);
             }
             bind_entry_size(&size, entry.as_ref(), "");
+            update_tag_dots(&tags, entry.as_ref().and_then(|e| e.location.native_path()));
         });
         factory.connect_unbind(|_, item| {
             if let Some(size) = item
@@ -5723,6 +5764,42 @@ pub(super) fn install_item_context_menu(
     rating_row.append(&stars_box);
     rating_row.set_visible(false);
     content.append(&rating_row);
+
+    let tags_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    tags_row.add_css_class("item-context-tags-row");
+    let tags_label = gtk::Label::new(Some("Tags"));
+    tags_label.add_css_class("item-context-rating-label");
+    tags_label.set_xalign(0.0);
+    tags_label.set_hexpand(true);
+    tags_row.append(&tags_label);
+    let tags_box = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    tags_box.set_valign(gtk::Align::Center);
+    let mut tag_buttons = Vec::with_capacity(crate::services::tags::TagColor::ALL.len());
+    for color in crate::services::tags::TagColor::ALL {
+        let btn = gtk::Button::new();
+        btn.add_css_class("tag-dot-btn");
+        btn.add_css_class("flat");
+        btn.set_tooltip_text(Some(color.label()));
+        let swatch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        swatch.add_css_class("tag-dot-btn-swatch");
+        swatch.add_css_class(color.css_class());
+        swatch.set_halign(gtk::Align::Center);
+        swatch.set_valign(gtk::Align::Center);
+        btn.set_child(Some(&swatch));
+        tags_box.append(&btn);
+        tag_buttons.push((color, btn));
+    }
+    let clear_tags_btn = gtk::Button::new();
+    clear_tags_btn.add_css_class("preview-rating-star");
+    clear_tags_btn.add_css_class("flat");
+    let clear_tags_img = crate::assets::text_icon(crate::assets::icons::X, 11);
+    clear_tags_btn.set_child(Some(&clear_tags_img));
+    clear_tags_btn.set_tooltip_text(Some("Clear tags"));
+    tags_box.append(&clear_tags_btn);
+    tags_row.append(&tags_box);
+    tags_row.set_visible(false);
+    content.append(&tags_row);
+
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
     let single = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -5891,6 +5968,57 @@ pub(super) fn install_item_context_menu(
             }
         });
     }
+
+    let target_tag_paths = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+    for (color, btn) in &tag_buttons {
+        let color = *color;
+        let paths_target = target_tag_paths.clone();
+        let popover_weak = popover.downgrade();
+        let weak_state_tags = Rc::downgrade(state);
+        btn.connect_clicked(move |_| {
+            if let Some(popover) = popover_weak.upgrade() {
+                popover.popdown();
+            }
+            let paths = paths_target.borrow().clone();
+            if !paths.is_empty() {
+                let store = crate::services::tags::Store::shared();
+                let previous = store.snapshot().revision;
+                if let Err(error) = store.toggle_many(paths, color) {
+                    tracing::warn!(%error, "failed to update tag from context menu");
+                } else {
+                    let weak_refresh = weak_state_tags.clone();
+                    run_after_tag_revision(previous, move || {
+                        if let Some(state) = weak_refresh.upgrade() {
+                            state.refresh_visible_tags();
+                        }
+                    });
+                }
+            }
+        });
+    }
+    let paths_target = target_tag_paths.clone();
+    let popover_weak = popover.downgrade();
+    let weak_state_clear_tags = Rc::downgrade(state);
+    clear_tags_btn.connect_clicked(move |_| {
+        if let Some(popover) = popover_weak.upgrade() {
+            popover.popdown();
+        }
+        let paths = paths_target.borrow().clone();
+        if !paths.is_empty() {
+            let store = crate::services::tags::Store::shared();
+            let previous = store.snapshot().revision;
+            if let Err(error) = store.clear_many(paths) {
+                tracing::warn!(%error, "failed to clear tags from context menu");
+            } else {
+                let weak_refresh = weak_state_clear_tags.clone();
+                run_after_tag_revision(previous, move || {
+                    if let Some(state) = weak_refresh.upgrade() {
+                        state.refresh_visible_tags();
+                    }
+                });
+            }
+        }
+    });
 
     let paths_target = target_ratable_paths.clone();
     let popover_weak = popover.downgrade();
@@ -6245,6 +6373,10 @@ pub(super) fn install_item_context_menu(
         let rating_buttons = rating_buttons.clone();
         let clear_rating_btn = clear_rating_btn.clone();
         let target_ratable_paths = target_ratable_paths.clone();
+        let tags_row = tags_row.clone();
+        let tag_buttons = tag_buttons.clone();
+        let clear_tags_btn = clear_tags_btn.clone();
+        let target_tag_paths = target_tag_paths.clone();
         let open_with = open_with.clone();
         let move_to = move_to.clone();
         let copy_to = copy_to.clone();
@@ -6347,6 +6479,27 @@ pub(super) fn install_item_context_menu(
                 );
             } else {
                 target_ratable_paths.replace(Vec::new());
+            }
+            let tag_paths = entries
+                .iter()
+                .filter_map(|e| e.location.native_path().map(Path::to_path_buf))
+                .collect::<Vec<_>>();
+            let tags_visible = !in_trash && !tag_paths.is_empty();
+            tags_row.set_visible(tags_visible);
+            if tags_visible {
+                target_tag_paths.replace(tag_paths.clone());
+                let store = crate::services::tags::Store::shared();
+                for (color, btn) in &tag_buttons {
+                    let all_have = tag_paths.iter().all(|p| store.get(p).contains(color));
+                    if all_have {
+                        btn.add_css_class("active");
+                    } else {
+                        btn.remove_css_class("active");
+                    }
+                }
+                clear_tags_btn.set_sensitive(tag_paths.iter().any(|p| !store.get(p).is_empty()));
+            } else {
+                target_tag_paths.replace(Vec::new());
             }
             open_with.set_visible(options.open_with && !entry.is_directory() && !in_trash);
             for button in [&move_to, &copy_to, &move_multiple, &copy_multiple] {
@@ -7971,6 +8124,55 @@ pub(super) mod entry_row {
             glib::Object::new()
         }
     }
+}
+
+pub(super) fn tag_dots_container(class: &str) -> gtk::Box {
+    let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    box_.add_css_class(class);
+    box_.set_halign(gtk::Align::Center);
+    box_.set_valign(gtk::Align::Center);
+    box_.set_visible(false);
+    box_
+}
+
+pub(super) fn run_after_tag_revision(previous: u64, callback: impl Fn() + 'static) {
+    let attempts = Cell::new(0_u8);
+    glib::timeout_add_local(Duration::from_millis(16), move || {
+        let store = crate::services::tags::Store::shared();
+        let next = attempts.get().saturating_add(1);
+        attempts.set(next);
+        if store.snapshot().revision != previous {
+            callback();
+            return glib::ControlFlow::Break;
+        }
+        if next >= 25 {
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+pub(super) fn update_tag_dots(container: &gtk::Box, path: Option<&Path>) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+    let Some(path) = path else {
+        container.set_visible(false);
+        return;
+    };
+    let tags = crate::services::tags::Store::shared().get(path);
+    if tags.is_empty() {
+        container.set_visible(false);
+        return;
+    }
+    for color in tags {
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("tag-dot-pill");
+        dot.add_css_class(color.css_class());
+        dot.set_tooltip_text(Some(color.label()));
+        container.append(&dot);
+    }
+    container.set_visible(true);
 }
 
 fn safe_menu_anchor(parent: &gtk::Widget) -> gtk::gdk::Rectangle {

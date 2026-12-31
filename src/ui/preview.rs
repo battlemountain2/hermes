@@ -67,7 +67,11 @@ struct PreviewState {
     star_buttons: Vec<gtk::Button>,
     star_images: Vec<gtk::Image>,
     current_rating: Cell<Option<u8>>,
+    tags_bar: gtk::Box,
+    tag_buttons: Vec<(crate::services::tags::TagColor, gtk::Button)>,
+    tags_change_handler: RefCell<Option<Rc<dyn Fn()>>>,
     current_path: RefCell<Option<PathBuf>>,
+    current_tag_path: RefCell<Option<PathBuf>>,
     content: gtk::Box,
     media: RefCell<Option<media::MediaPreview>>,
     audio: RefCell<Option<audio::AudioPreview>>,
@@ -160,6 +164,31 @@ impl PreviewDrawer {
         metadata.append(&rating_group);
         pane.append(&metadata);
 
+        let tags_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        tags_bar.add_css_class("preview-tags-bar");
+        let tags_heading = gtk::Label::new(Some("TAGS"));
+        tags_heading.add_css_class("preview-metadata-label");
+        tags_heading.set_xalign(0.0);
+        tags_heading.set_valign(gtk::Align::Center);
+        tags_bar.append(&tags_heading);
+        let mut tag_buttons = Vec::with_capacity(crate::services::tags::TagColor::ALL.len());
+        for color in crate::services::tags::TagColor::ALL {
+            let btn = gtk::Button::new();
+            btn.add_css_class("tag-dot-btn");
+            btn.add_css_class("flat");
+            btn.set_tooltip_text(Some(color.label()));
+            let swatch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            swatch.add_css_class("tag-dot-btn-swatch");
+            swatch.add_css_class(color.css_class());
+            swatch.set_halign(gtk::Align::Center);
+            swatch.set_valign(gtk::Align::Center);
+            btn.set_child(Some(&swatch));
+            tags_bar.append(&btn);
+            tag_buttons.push((color, btn));
+        }
+        tags_bar.set_visible(false);
+        pane.append(&tags_bar);
+
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.add_css_class("preview-content");
         content.set_vexpand(true);
@@ -184,7 +213,11 @@ impl PreviewDrawer {
             star_buttons,
             star_images,
             current_rating: Cell::new(None),
+            tags_bar,
+            tag_buttons,
+            tags_change_handler: RefCell::new(None),
             current_path: RefCell::new(None),
+            current_tag_path: RefCell::new(None),
             content,
             media: RefCell::new(None),
             audio: RefCell::new(None),
@@ -261,6 +294,31 @@ impl PreviewDrawer {
                         .is_ok()
                 {
                     state.update_rating_display(new_rating);
+                }
+            });
+        }
+        for (color, btn) in &state.tag_buttons {
+            let color = *color;
+            let weak_state = Rc::downgrade(&state);
+            btn.connect_clicked(move |_| {
+                let Some(state) = weak_state.upgrade() else {
+                    return;
+                };
+                if let Some(path) = state.current_tag_path.borrow().clone() {
+                    let store = crate::services::tags::Store::shared();
+                    let previous = store.snapshot().revision;
+                    if store.toggle_many(vec![path.clone()], color).is_ok() {
+                        let handler = state.tags_change_handler.borrow().clone();
+                        let weak_refresh = Rc::downgrade(&state);
+                        super::browser::run_after_tag_revision(previous, move || {
+                            if let Some(state) = weak_refresh.upgrade() {
+                                state.update_tags_display(&path);
+                            }
+                            if let Some(handler) = &handler {
+                                handler();
+                            }
+                        });
+                    }
                 }
             });
         }
@@ -369,6 +427,10 @@ impl PreviewDrawer {
         self.state.close_handler.replace(Some(handler));
     }
 
+    pub fn set_tags_change_handler(&self, handler: Rc<dyn Fn()>) {
+        self.state.tags_change_handler.replace(Some(handler));
+    }
+
     pub fn set_audio_play_handler(&self, handler: Rc<dyn Fn()>) {
         self.state.audio_play_handler.replace(Some(handler));
     }
@@ -406,6 +468,17 @@ impl PreviewDrawer {
 }
 
 impl PreviewState {
+    fn update_tags_display(&self, path: &Path) {
+        let active = crate::services::tags::Store::shared().get(path);
+        for (color, btn) in &self.tag_buttons {
+            if active.contains(color) {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+        }
+    }
+
     fn update_rating_display(&self, rating: Option<u8>) {
         self.current_rating.set(rating);
         let active = rating.unwrap_or(0);
@@ -562,6 +635,14 @@ impl PreviewState {
         }
         self.content_type
             .set_text(super::browser::entry_type_label(&entry));
+        let tag_path = entry.location.native_path().map(Path::to_path_buf);
+        self.current_tag_path.replace(tag_path.clone());
+        if let Some(path) = tag_path.as_deref() {
+            self.update_tags_display(path);
+            self.tags_bar.set_visible(true);
+        } else {
+            self.tags_bar.set_visible(false);
+        }
         self.rating_group.set_visible(!entry.is_directory());
         self.show_loading();
         if entry.is_directory() {

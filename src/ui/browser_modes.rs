@@ -344,6 +344,50 @@ impl ModeViews {
         }
     }
 
+    pub(super) fn refresh_tags(&self) {
+        for pane in self.grid_panes.iter().chain(self.explorer_pane.iter()) {
+            for bound in pane.bound_items.borrow().iter() {
+                let (Some(item), Some(widget)) = (bound.item.upgrade(), bound.widget.upgrade())
+                else {
+                    continue;
+                };
+                let class = if pane.tiles.is_some() {
+                    "tag-dots-card"
+                } else {
+                    "tag-dots-inline"
+                };
+                let Some(tags) = descendant_with_class(&widget, class).and_downcast::<gtk::Box>()
+                else {
+                    continue;
+                };
+                let path = source_position_for_view(
+                    &pane.model,
+                    pane.filtered_model.as_ref(),
+                    item.position(),
+                )
+                .and_then(|pos| self.browser.entry_at(pane.depth, pos))
+                .and_then(|entry| {
+                    entry
+                        .location
+                        .native_path()
+                        .map(std::path::Path::to_path_buf)
+                });
+                super::browser::update_tag_dots(&tags, path.as_deref());
+            }
+            if let Some(tiles) = &pane.tiles {
+                for (location, tile) in tiles.borrow().iter() {
+                    if let Some(tile) = tile.upgrade()
+                        && let Some(tags) =
+                            descendant_with_class(tile.upcast_ref(), "tag-dots-card")
+                                .and_downcast::<gtk::Box>()
+                    {
+                        super::browser::update_tag_dots(&tags, location.native_path());
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn list_icon_size(&self) -> Rc<Cell<i32>> {
         self.list_icon_size.clone()
     }
@@ -1479,6 +1523,7 @@ fn bind_grid_sections(
     tiles: GridTiles,
     single_click_previews: Rc<Cell<bool>>,
     thumbnail_size: Rc<Cell<i32>>,
+    transfer_handler: TransferHandlerSlot,
 ) {
     const PREVIEW_ITEMS: usize = 6;
     let browser = Rc::downgrade(browser);
@@ -1502,8 +1547,12 @@ fn bind_grid_sections(
             group.clone(),
             pending.clone(),
         );
-        let (tiles, skipped, thumbnail_size) =
-            (tiles.clone(), skipped.clone(), thumbnail_size.clone());
+        let (tiles, skipped, thumbnail_size, transfer_handler) = (
+            tiles.clone(),
+            skipped.clone(),
+            thumbnail_size.clone(),
+            transfer_handler.clone(),
+        );
         let single_click_previews = single_click_previews.clone();
         glib::idle_add_local_once(move || {
             pending.set(false);
@@ -1599,6 +1648,9 @@ fn bind_grid_sections(
                     label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
                     label.set_max_width_chars(13);
                     card.append(&label);
+                    let tags = super::browser::tag_dots_container("tag-dots-card");
+                    super::browser::update_tag_dots(&tags, entry.location.native_path());
+                    card.append(&tags);
                     let button = gtk::ToggleButton::builder()
                         .child(&card)
                         .tooltip_text(&entry.display_name)
@@ -1653,6 +1705,14 @@ fn bind_grid_sections(
                         }
                     });
                     button.add_controller(open);
+                    if entry.is_directory() {
+                        install_tile_spring_drop(
+                            &button,
+                            &browser,
+                            entry.location.clone(),
+                            transfer_handler.clone(),
+                        );
+                    }
                     tiles
                         .borrow_mut()
                         .push((entry.location.clone(), button.downgrade()));
@@ -1968,6 +2028,8 @@ fn build_grid_pane(
         item_content.append(&icon);
         item_content.append(&label);
         item_content.append(&field);
+        let tags = super::browser::tag_dots_container("tag-dots-card");
+        item_content.append(&tags);
         centered.set_center_widget(Some(&item_content));
         card.append(&centered);
         install_file_hover(
@@ -2046,6 +2108,7 @@ fn build_grid_pane(
         let Some(field) = label.next_sibling().and_downcast::<gtk::Entry>() else {
             return;
         };
+        let tags = field.next_sibling().and_downcast::<gtk::Box>();
         let source_position =
             source_position_for_view(&source_for_bind, Some(&filtered_for_bind), item.position());
         let entry = browser_for_bind.upgrade().and_then(|browser| {
@@ -2065,12 +2128,18 @@ fn build_grid_pane(
                 thumbnail_size_for_bind.get(),
             );
             icon.set_opacity(if entry.is_directory() { 1.0 } else { 0.72 });
+            if let Some(tags) = tags.as_ref() {
+                super::browser::update_tag_dots(tags, entry.location.native_path());
+            }
         } else {
             card.remove_css_class("cut-item");
             crate::assets::set_primary_icon(&icon, crate::assets::icons::FOLDER);
             icon.set_opacity(1.0);
             label.set_visible(false);
             field.set_visible(true);
+            if let Some(tags) = tags.as_ref() {
+                tags.set_visible(false);
+            }
         }
     });
     let view = gtk::GridView::new(Some(selection.clone()), Some(factory));
@@ -2206,6 +2275,7 @@ fn build_grid_pane(
         tiles.clone(),
         single_click_previews,
         thumbnail_size.clone(),
+        transfer_handler,
     );
     tiles_for_change.replace(Some(tiles.clone()));
     let shell = pane;
@@ -2772,6 +2842,8 @@ fn build_explorer_pane(
         name_cell.append(&icon);
         name_cell.append(&name);
         name_cell.append(&field);
+        let tags = super::browser::tag_dots_container("tag-dots-inline");
+        name_cell.append(&tags);
         let size = explorer_metadata_label();
         let kind = explorer_metadata_label();
         let modified = explorer_metadata_label();
@@ -2877,6 +2949,9 @@ fn build_explorer_pane(
             );
             name.set_label(&entry.display_name);
             name.set_tooltip_text(None);
+            if let Some(tags) = field.next_sibling().and_downcast::<gtk::Box>() {
+                super::browser::update_tag_dots(&tags, entry.location.native_path());
+            }
             super::browser::bind_entry_size(&size, Some(&entry), "");
             if let Some(trash) = entry.trash_info.as_deref() {
                 let compact = compact_trash_origin(&trash.original_path);
@@ -2900,6 +2975,9 @@ fn build_explorer_pane(
             crate::assets::set_primary_icon(&icon, crate::assets::icons::FOLDER);
             name.set_visible(false);
             field.set_visible(true);
+            if let Some(tags) = field.next_sibling().and_downcast::<gtk::Box>() {
+                tags.set_visible(false);
+            }
             super::formatting::clear(&size, "");
             kind.set_label("");
             super::formatting::clear(&modified, "");
@@ -3387,7 +3465,7 @@ fn collection_with_marquee(
     overlay
 }
 
-fn descendant_with_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+pub(super) fn descendant_with_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
     if widget.has_css_class(class) {
         return Some(widget.clone());
     }
@@ -3477,6 +3555,90 @@ fn install_grid_peek(
         }
     });
     card.add_controller(motion);
+}
+
+fn install_tile_spring_drop(
+    tile: &gtk::ToggleButton,
+    browser: &Rc<Browser>,
+    destination: Location,
+    transfer_handler: TransferHandlerSlot,
+) {
+    let drop = gtk::DropTarget::new(
+        gtk::gdk::FileList::static_type(),
+        gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE,
+    );
+    drop.connect_accept(|_, offered| {
+        offered
+            .formats()
+            .contains_type(gtk::gdk::FileList::static_type())
+    });
+    let spring_timer = Rc::new(RefCell::new(None::<glib::SourceId>));
+    let weak_browser = Rc::downgrade(browser);
+    let nav_loc = destination.clone();
+    let timer_enter = spring_timer.clone();
+    drop.connect_enter(move |target, _, _| {
+        if let Some(widget) = target.widget() {
+            widget.add_css_class("drop-destination");
+            widget.add_css_class("spring-ready");
+        }
+        let weak_b = weak_browser.clone();
+        let nav = nav_loc.clone();
+        let timer_handle = timer_enter.clone();
+        let source =
+            glib::timeout_add_local_once(std::time::Duration::from_millis(750), move || {
+                timer_handle.borrow_mut().take();
+                if let Some(b) = weak_b.upgrade() {
+                    b.navigate(nav);
+                }
+            });
+        if let Some(prev) = timer_enter.borrow_mut().replace(source) {
+            prev.remove();
+        }
+        super::browser::file_drop_action(target)
+    });
+    drop.connect_motion(|target, _, _| {
+        if let Some(widget) = target.widget() {
+            widget.add_css_class("drop-destination");
+        }
+        super::browser::file_drop_action(target)
+    });
+    let timer_leave = spring_timer.clone();
+    drop.connect_leave(move |target| {
+        if let Some(timer) = timer_leave.borrow_mut().take() {
+            timer.remove();
+        }
+        if let Some(widget) = target.widget() {
+            widget.remove_css_class("drop-destination");
+            widget.remove_css_class("spring-ready");
+        }
+    });
+    let drop_dest = destination;
+    let timer_drop = spring_timer;
+    drop.connect_drop(move |target, value, _, _| {
+        if let Some(timer) = timer_drop.borrow_mut().take() {
+            timer.remove();
+        }
+        if let Some(widget) = target.widget() {
+            widget.remove_css_class("drop-destination");
+            widget.remove_css_class("spring-ready");
+        }
+        let Some(sources) = super::browser::locations_from_file_list_value(value) else {
+            return false;
+        };
+        if sources.iter().any(|source| source == &drop_dest) {
+            return false;
+        }
+        let Some(handler) = transfer_handler.borrow().clone() else {
+            return false;
+        };
+        handler(
+            drop_dest.clone(),
+            sources,
+            super::browser::file_drop_action(target) == gtk::gdk::DragAction::MOVE,
+        );
+        true
+    });
+    tile.add_controller(drop);
 }
 
 fn install_mode_directory_drop_target(
@@ -3588,6 +3750,9 @@ fn install_explorer_drag_drop(
                 .and_then(|pos| browser.entry_at(depth, pos))
                 .filter(|e| e.is_directory())
             {
+                if let Some(row) = target.widget() {
+                    row.add_css_class("spring-ready");
+                }
                 let weak_b = Rc::downgrade(&browser);
                 let nav_loc = entry.location.clone();
                 let timer_handle = timer_enter.clone();
@@ -3620,6 +3785,7 @@ fn install_explorer_drag_drop(
         }
         if let Some(row) = target.widget() {
             row.remove_css_class("drop-destination");
+            row.remove_css_class("spring-ready");
         }
     });
     let accepted_item = item.downgrade();
@@ -3655,6 +3821,7 @@ fn install_explorer_drag_drop(
         }
         if let Some(row) = target.widget() {
             row.remove_css_class("drop-destination");
+            row.remove_css_class("spring-ready");
         }
         let Some(dropped_item) = dropped_item.upgrade() else {
             return false;

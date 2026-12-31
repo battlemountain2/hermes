@@ -111,6 +111,12 @@ fn desktop_cached_photos_upgrade_and_ignore_stale_changed_closed_or_failed_reque
     pump_until(cached_visible);
     let first_visible = started.elapsed();
     pump();
+    drawer.state.content.allocate(
+        drawer.state.content.width(),
+        drawer.state.content.height(),
+        -1,
+        None,
+    );
     assert!(drawer.state.loading_image.borrow().is_some());
     let loading_height = drawer
         .state
@@ -122,6 +128,10 @@ fn desktop_cached_photos_upgrade_and_ignore_stale_changed_closed_or_failed_reque
         .first_child()
         .expect("expected test value from drawer .state .loading_image .borrow() .as_ref() .unwrap() .widget .first_child()")
         .height();
+    assert!(
+        loading_height > 0,
+        "cached preview image must have non-zero height"
+    );
     eprintln!(
         "Cached photo displayed while full decoder is pending: {:?}",
         first_visible
