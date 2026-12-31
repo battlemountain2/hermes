@@ -337,11 +337,15 @@ fn present_target(
     let music_toggle = gtk::ToggleButton::builder()
         .tooltip_text("Music player · Ctrl+M")
         .build();
-    music_toggle.set_child(Some(&crate::assets::primary_icon(
-        crate::assets::icons::MUSIC,
-        18,
-    )));
+    let music_toggle_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let music_toggle_icon = crate::assets::primary_icon(crate::assets::icons::MUSIC, 16);
+    let music_toggle_label = gtk::Label::new(Some("Files"));
+    music_toggle_label.set_visible(false);
+    music_toggle_content.append(&music_toggle_icon);
+    music_toggle_content.append(&music_toggle_label);
+    music_toggle.set_child(Some(&music_toggle_content));
     music_toggle.add_css_class("header-action");
+    music_toggle.add_css_class("workspace-mode-toggle");
     let sidebar_toggle = gtk::ToggleButton::builder()
         .active(initial_view.sidebar_open)
         .tooltip_text("Toggle sidebar")
@@ -847,9 +851,26 @@ fn present_target(
     }));
     let quick_action = quick_look_button.clone();
     let preview_toggle_for_music = preview_toggle.clone();
+    let music_icon_for_toggle = music_toggle_icon.clone();
+    let music_label_for_toggle = music_toggle_label.clone();
     music_toggle.connect_toggled(move |toggle| {
-        quick_action.set_visible(!toggle.is_active());
-        preview_toggle_for_music.set_visible(!toggle.is_active());
+        let in_music = toggle.is_active();
+        quick_action.set_visible(!in_music);
+        preview_toggle_for_music.set_visible(!in_music);
+        crate::assets::set_primary_icon(
+            &music_icon_for_toggle,
+            if in_music {
+                crate::assets::icons::ARROW_LEFT
+            } else {
+                crate::assets::icons::MUSIC
+            },
+        );
+        music_label_for_toggle.set_visible(in_music);
+        toggle.set_tooltip_text(Some(if in_music {
+            "Back to Files · Ctrl+M"
+        } else {
+            "Music player · Ctrl+M"
+        }));
     });
     header_actions.append(&quick_look_button);
     header_actions.append(&preview_toggle);
@@ -2351,7 +2372,6 @@ impl SidebarState {
         self.append_heading("Favorites");
         for id in order {
             if let Some((_, location, name)) = pinned.iter().find(|(key, _, _)| *key == id) {
-                self.append_pin_insertion_zone(Some(location.clone()), false);
                 self.append_pinned_place(name, location.clone());
             } else {
                 match id.as_str() {
@@ -2482,7 +2502,7 @@ impl SidebarState {
             zone.append(&label);
         } else {
             zone.add_css_class("sidebar-pin-insertion-zone");
-            zone.set_size_request(-1, 10);
+            zone.set_size_request(-1, 2);
         }
         zone.set_tooltip_text(Some("Drop folders here to add or arrange Favorites"));
         let drop = gtk::DropTarget::new(

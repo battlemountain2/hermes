@@ -700,7 +700,31 @@ pub(crate) fn render_media(path: &Path, size: i32) -> Result<Vec<u8>, String> {
         .output()
         .map_err(|error| error.to_string())?;
     if output.status.success() && !output.stdout.is_empty() {
-        Ok(output.stdout)
+        return Ok(output.stdout);
+    }
+    // 10-bit 1080p HEVC files can exhaust the sandbox address-space limit when
+    // ffmpegthumbnailer spawns one decoder thread per core; retry with capped threads.
+    let fallback_input = fs::File::open(path).map_err(|error| error.to_string())?;
+    let filter = format!(
+        "scale=w='min({size},iw)':h='min({size},ih)':force_original_aspect_ratio=decrease,format=rgb24"
+    );
+    let fallback = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-threads",
+            "2",
+            "-i",
+            "/proc/self/fd/0",
+        ])
+        .stdin(Stdio::from(fallback_input))
+        .args(["-map", "0:v:0", "-frames:v", "1", "-vf", &filter])
+        .args(["-f", "image2pipe", "-vcodec", "png", "-"])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if fallback.status.success() && !fallback.stdout.is_empty() {
+        Ok(fallback.stdout)
     } else {
         Err("Unable to render media thumbnail".to_owned())
     }

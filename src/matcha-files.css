@@ -122,7 +122,7 @@ window:backdrop headerbar windowcontrols button {
 /* ---------- drop verbs: the highlight IS the label's partner.
    Pin = edge/insertion line. Move = full-row fill. Tag = dot pulse row.
    Invalid = no highlight at all (target refuses the drop). ---------- */
-.sidebar-pin-insertion-zone { min-height: 10px; border-radius: 3px; background: transparent; }
+.sidebar-pin-insertion-zone { min-height: 2px; border-radius: 3px; background: transparent; }
 .sidebar-pin-insertion-zone:drop(active),
 .sidebar-row.drop-pin-before:drop(active) {
   background: alpha(@matcha_accent, 0.85);
@@ -389,6 +389,16 @@ headerbar .header-actions button:disabled { opacity: 0.30; }
 headerbar .header-actions button, .sidebar-row, .file-list row, .breadcrumb,
 .item-context-option, .breadcrumb-dropdown-item, .column-menu-option {
   transition: background-color 110ms ease-out, color 110ms ease-out;
+}
+headerbar button.workspace-mode-toggle:checked {
+  background: alpha(@matcha_accent, 0.22);
+  border: 1px solid alpha(@matcha_accent, 0.50);
+  color: @matcha_text;
+  font-weight: 600;
+  padding: 4px 10px;
+}
+headerbar button.workspace-mode-toggle:checked:hover {
+  background: alpha(@matcha_accent, 0.32);
 }
 .sidebar {
   padding: 12px 10px;
