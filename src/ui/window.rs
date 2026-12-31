@@ -202,6 +202,13 @@ fn present_target(
             {
                 return;
             }
+            if matches!(
+                event,
+                BrowserEvent::ColumnsTruncated { .. } | BrowserEvent::TabRestored { .. }
+            ) && preview_for_selection.is_open()
+            {
+                preview_for_selection.close();
+            }
             if let Err(error) = observed_trails.update_active_location(active_location) {
                 tracing::warn!(%error, "unable to save active Trail");
             }
@@ -337,7 +344,9 @@ fn present_target(
     let music_toggle = gtk::ToggleButton::builder()
         .tooltip_text("Music player · Ctrl+M")
         .build();
-    let music_toggle_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let music_toggle_content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    music_toggle_content.set_halign(gtk::Align::Center);
+    music_toggle_content.set_valign(gtk::Align::Center);
     let music_toggle_icon = crate::assets::primary_icon(crate::assets::icons::MUSIC, 16);
     let music_toggle_label = gtk::Label::new(Some("Files"));
     music_toggle_label.set_visible(false);
@@ -851,12 +860,14 @@ fn present_target(
     }));
     let quick_action = quick_look_button.clone();
     let preview_toggle_for_music = preview_toggle.clone();
+    let music_content_for_toggle = music_toggle_content.clone();
     let music_icon_for_toggle = music_toggle_icon.clone();
     let music_label_for_toggle = music_toggle_label.clone();
     music_toggle.connect_toggled(move |toggle| {
         let in_music = toggle.is_active();
         quick_action.set_visible(!in_music);
         preview_toggle_for_music.set_visible(!in_music);
+        music_content_for_toggle.set_spacing(if in_music { 5 } else { 0 });
         crate::assets::set_primary_icon(
             &music_icon_for_toggle,
             if in_music {
