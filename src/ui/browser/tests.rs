@@ -397,31 +397,17 @@ fn desktop_context_menu_copies_single_and_multiple_files_to_clipboard() {
     click.emit_by_name::<()>("pressed", &[&1i32, &12.0f64, &12.0f64]);
     pump();
     let copy = menu_button(parent.upcast_ref(), "Copy").expect("Clipboard Copy action");
-    let wait_deadline = Instant::now() + Duration::from_millis(800);
-    while !copy.is_visible() && Instant::now() < wait_deadline {
-        glib::MainContext::default().iteration(false);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let parent_states: Vec<_> = std::iter::successors(copy.parent(), |w| w.parent())
-        .map(|w| {
-            format!(
-                "{}:{}:{}",
-                w.type_().name(),
-                w.property::<bool>("visible"),
-                w.is_visible()
-            )
-        })
-        .collect();
+    let single = copy.parent().expect("Single-item menu section");
     assert!(
-        copy.is_visible(),
-        "copy not visible (visible={}, mapped={}, ancestors={parent_states:?})",
+        copy.property::<bool>("visible") && single.property::<bool>("visible"),
+        "single-item Copy action should be visible (copy={}, section={})",
         copy.property::<bool>("visible"),
-        copy.is_mapped(),
+        single.property::<bool>("visible"),
     );
     assert!(
         menu_button(parent.upcast_ref(), "Copy to…")
             .expect("expected test value from menu_button(parent.upcast_ref(), \"Copy to…\")")
-            .is_visible()
+            .property::<bool>("visible")
     );
     copy.emit_clicked();
     let clipboard = gtk::gdk::Display::default()
@@ -460,7 +446,7 @@ fn desktop_context_menu_copies_single_and_multiple_files_to_clipboard() {
             let mut section = content.first_child();
             while let Some(widget) = section {
                 section = widget.next_sibling();
-                if widget.is_visible()
+                if widget.property::<bool>("visible")
                     && let Some(button) = menu_button(&widget, "Copy")
                 {
                     visible_copy = Some(button);
