@@ -93,8 +93,7 @@ fn split_double_ext() {
 #[test]
 fn restored_suffix_avoids_collisions() {
     let existing = ["report.pdf", "report (restored).pdf"];
-    let next = collision_safe_name_with_label("report.pdf", "restored", &|name| {
-        existing.contains(&name)
-    });
+    let next =
+        collision_safe_name_with_label("report.pdf", "restored", &|name| existing.contains(&name));
     assert_eq!(next, "report (restored 2).pdf");
 }

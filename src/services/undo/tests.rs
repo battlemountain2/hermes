@@ -12,7 +12,7 @@ fn push_and_pop() {
     assert!(history.can_undo());
     assert_eq!(history.len(), 1);
 
-    let entry = history.pop().unwrap();
+    let entry = history.pop().expect("popped create entry");
     assert!(matches!(entry, UndoEntry::Create { .. }));
     assert!(!history.can_undo());
 }
@@ -27,14 +27,14 @@ fn lifo_order() {
         location: Location::local("/tmp/second"),
     });
 
-    let entry = history.pop().unwrap();
+    let entry = history.pop().expect("popped create entry");
     if let UndoEntry::Create { location } = entry {
         assert_eq!(location.display_path(), "/tmp/second");
     } else {
         panic!("Expected Create");
     }
 
-    let entry = history.pop().unwrap();
+    let entry = history.pop().expect("popped create entry");
     if let UndoEntry::Create { location } = entry {
         assert_eq!(location.display_path(), "/tmp/first");
     } else {
@@ -53,7 +53,7 @@ fn capacity_bounded() {
     assert_eq!(history.len(), 20);
 
     // Oldest entries should have been evicted; first remaining is file5
-    let entry = history.pop().unwrap();
+    let entry = history.pop().expect("popped create entry");
     if let UndoEntry::Create { location } = entry {
         assert_eq!(location.display_path(), "/tmp/file24");
     } else {
@@ -72,7 +72,7 @@ fn describe_last() {
         new_name: "new.txt".to_owned(),
     });
     assert_eq!(
-        history.describe_last().unwrap(),
+        history.describe_last().expect("rename description"),
         "Undo rename of old.txt"
     );
 }
@@ -97,14 +97,18 @@ fn clear_empties_history() {
 fn trash_description_single() {
     use crate::model::{EntryKind, MetadataValue};
     let entry = UndoEntry::Trash {
-        entries: vec![crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner { music_tags: None, trash_info: None,
-            location: Location::local("/tmp/doc.txt"),
-            native_name: "doc.txt".into(),
-            display_name: "doc.txt".to_owned(),
-            kind: EntryKind::File,
-            size: MetadataValue::Unknown,
-            modified_unix_seconds: MetadataValue::Unknown,
-        }))],
+        entries: vec![crate::model::FileEntry(std::rc::Rc::new(
+            crate::model::FileEntryInner {
+                music_tags: None,
+                trash_info: None,
+                location: Location::local("/tmp/doc.txt"),
+                native_name: "doc.txt".into(),
+                display_name: "doc.txt".to_owned(),
+                kind: EntryKind::File,
+                size: MetadataValue::Unknown,
+                modified_unix_seconds: MetadataValue::Unknown,
+            },
+        ))],
     };
     assert_eq!(entry.description(), "Undo trash of doc.txt");
 }
@@ -114,7 +118,9 @@ fn trash_description_multiple() {
     use crate::model::{EntryKind, MetadataValue};
     let entry = UndoEntry::Trash {
         entries: vec![
-            crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner { music_tags: None, trash_info: None,
+            crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
+                music_tags: None,
+                trash_info: None,
                 location: Location::local("/tmp/a.txt"),
                 native_name: "a.txt".into(),
                 display_name: "a.txt".to_owned(),
@@ -122,7 +128,9 @@ fn trash_description_multiple() {
                 size: MetadataValue::Unknown,
                 modified_unix_seconds: MetadataValue::Unknown,
             })),
-            crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner { music_tags: None, trash_info: None,
+            crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
+                music_tags: None,
+                trash_info: None,
                 location: Location::local("/tmp/b.txt"),
                 native_name: "b.txt".into(),
                 display_name: "b.txt".to_owned(),

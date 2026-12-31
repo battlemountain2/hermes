@@ -176,6 +176,8 @@ pub enum BrowserEvent {
 
 type Observer = Rc<dyn Fn(BrowserEvent)>;
 
+type PendingUndoTransfer = (Location, Vec<Location>, Vec<Option<String>>);
+
 pub struct Browser {
     source: Rc<dyn FileSource>,
     state: RefCell<NavigationState>,
@@ -205,7 +207,7 @@ pub struct Browser {
         RefCell<std::collections::HashMap<OperationRequestId, Vec<(Location, Location)>>>,
     pending_undo_move_requests: RefCell<std::collections::HashSet<OperationRequestId>>,
     pending_renames: RefCell<VecDeque<(FileEntry, String)>>,
-    pending_undo_transfers: RefCell<VecDeque<(Location, Vec<Location>, Vec<Option<String>>)>>,
+    pending_undo_transfers: RefCell<VecDeque<PendingUndoTransfer>>,
     active_batch_done: RefCell<Vec<(Location, String, String)>>,
     recording_batch_undo: Cell<bool>,
     suppress_trash_undo: Cell<bool>,
@@ -941,7 +943,11 @@ impl Browser {
         let target_location = entry
             .location
             .parent()
-            .and_then(|parent| parent.native_path().map(|p| Location::local(p.join(&new_name))))
+            .and_then(|parent| {
+                parent
+                    .native_path()
+                    .map(|p| Location::local(p.join(&new_name)))
+            })
             .unwrap_or_else(|| entry.location.clone());
         if self.recording_batch_undo.get() {
             self.active_batch_done
@@ -992,7 +998,8 @@ impl Browser {
                         },
                         size: crate::model::MetadataValue::Unknown,
                         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                        music_tags: None, trash_info: None,
+                        music_tags: None,
+                        trash_info: None,
                     }));
                     browser.rename_inner(entry, old_name, false);
                     true
@@ -1017,7 +1024,8 @@ impl Browser {
                                 },
                                 size: crate::model::MetadataValue::Unknown,
                                 modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                                music_tags: None, trash_info: None,
+                                music_tags: None,
+                                trash_info: None,
                             }));
                             Some((entry, old_name))
                         })
@@ -1043,10 +1051,8 @@ impl Browser {
                     true
                 }
                 UndoEntry::Duplicate { created } => {
-                    let entries: Vec<FileEntry> = created
-                        .iter()
-                        .filter_map(stub_entry_for_location)
-                        .collect();
+                    let entries: Vec<FileEntry> =
+                        created.iter().filter_map(stub_entry_for_location).collect();
                     if entries.is_empty() {
                         return false;
                     }
@@ -1524,18 +1530,11 @@ impl Browser {
                 });
                 return;
             }
-            if let OperationEvent::Trashed {
-                entries,
-                ..
-            } = &event
-            {
+            if let OperationEvent::Trashed { entries, .. } = &event {
                 if !entries.is_empty() && !browser.suppress_trash_undo.get() {
-                    browser
-                        .undo_history
-                        .borrow_mut()
-                        .push(UndoEntry::Trash {
-                            entries: entries.clone(),
-                        });
+                    browser.undo_history.borrow_mut().push(UndoEntry::Trash {
+                        entries: entries.clone(),
+                    });
                 }
                 return;
             }
@@ -1623,7 +1622,10 @@ impl Browser {
                 } => {
                     browser.suppress_trash_undo.set(false);
                     browser.pending_undo.borrow_mut().remove(&done_id);
-                    browser.pending_undo_move_requests.borrow_mut().remove(&done_id);
+                    browser
+                        .pending_undo_move_requests
+                        .borrow_mut()
+                        .remove(&done_id);
                     browser.completed_moves.borrow_mut().remove(&done_id);
                     browser.pending_undo_transfers.borrow_mut().clear();
                     browser.emit(BrowserEvent::OperationFailed { message });
@@ -1650,7 +1652,9 @@ impl Browser {
                     browser.remove_deleted_locations(&restored_locations);
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
-                OperationEvent::Renamed { request_id: done_id } => {
+                OperationEvent::Renamed {
+                    request_id: done_id,
+                } => {
                     if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
                         browser.undo_history.borrow_mut().push(undo_entry);
                     }
@@ -1682,7 +1686,9 @@ impl Browser {
                     browser.pending_undo_transfers.borrow_mut().clear();
                     browser.emit(BrowserEvent::OperationCompletedWithErrors { message });
                 }
-                OperationEvent::Created { request_id: done_id } => {
+                OperationEvent::Created {
+                    request_id: done_id,
+                } => {
                     if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
                         browser.undo_history.borrow_mut().push(undo_entry);
                     }
@@ -1690,7 +1696,9 @@ impl Browser {
                         browser.refresh_column(depth);
                     }
                 }
-                OperationEvent::Pasted { request_id: done_id } => {
+                OperationEvent::Pasted {
+                    request_id: done_id,
+                } => {
                     if let Some(undo_entry) = browser.pending_undo.borrow_mut().remove(&done_id) {
                         browser.undo_history.borrow_mut().push(undo_entry);
                     }

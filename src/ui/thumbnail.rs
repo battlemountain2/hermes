@@ -796,12 +796,8 @@ pub(crate) fn folder_album_art(directory: &Path) -> Option<(std::path::PathBuf, 
             let (art, subdirs) = scan_folder(child);
             match art {
                 Some(art @ (_, ParseOperation::ThumbnailImage)) => return Some(art),
-                Some(art) => {
-                    if embedded.is_none() {
-                        embedded = Some(art);
-                    }
-                }
-                None => {}
+                Some(art) if embedded.is_none() => embedded = Some(art),
+                Some(_) | None => {}
             }
             next.extend(subdirs);
         }

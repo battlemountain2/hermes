@@ -44,7 +44,8 @@ fn entry(path: &Path) -> FileEntry {
         kind: EntryKind::File,
         size: MetadataValue::Unknown,
         modified_unix_seconds: MetadataValue::Unknown,
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     }))
 }
 

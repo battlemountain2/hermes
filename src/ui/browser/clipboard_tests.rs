@@ -316,7 +316,8 @@ fn desktop_directory_copy_pastes_into_dolphin() {
                 kind: EntryKind::Directory,
                 size: crate::model::MetadataValue::Unknown,
                 modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                music_tags: None, trash_info: None,
+                music_tags: None,
+                trash_info: None,
             }))
         })
         .collect::<Vec<_>>();

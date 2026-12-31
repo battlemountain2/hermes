@@ -81,7 +81,8 @@ fn entry(path: &std::path::Path) -> FileEntry {
                 .len(),
         ),
         modified_unix_seconds: MetadataValue::Unknown,
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     }))
 }
 

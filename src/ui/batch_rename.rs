@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::{
-    cell::RefCell,
-    collections::HashSet,
-};
+use std::{cell::RefCell, collections::HashSet};
 
 use gtk::{glib, prelude::*, subclass::prelude::*};
 
@@ -87,8 +84,7 @@ mod imp {
                 .hscrollbar_policy(gtk::PolicyType::Automatic)
                 .child(&self.list_box)
                 .build();
-            self.list_box
-                .set_selection_mode(gtk::SelectionMode::None);
+            self.list_box.set_selection_mode(gtk::SelectionMode::None);
             main_box.append(&scrolled_window);
 
             self.status_label.set_xalign(0.0);
@@ -206,11 +202,24 @@ fn plan_renames(
     let mut changes = Vec::new();
     for entry in entries {
         let old_name = &entry.display_name;
-        let new_name = compute_new_name(old_name, find, replace, keep_extension, entry.is_directory());
+        let new_name = compute_new_name(
+            old_name,
+            find,
+            replace,
+            keep_extension,
+            entry.is_directory(),
+        );
         if let Err(error) = crate::services::validate_basename(&new_name) {
-            return (Vec::new(), Some(format!("\"{old_name}\" -> \"{new_name}\": {error}")));
+            return (
+                Vec::new(),
+                Some(format!("\"{old_name}\" -> \"{new_name}\": {error}")),
+            );
         }
-        let parent_key = entry.location.parent().map(|parent| parent.display_path()).unwrap_or_default();
+        let parent_key = entry
+            .location
+            .parent()
+            .map(|parent| parent.display_path())
+            .unwrap_or_default();
         if !seen.insert((parent_key, new_name.clone())) {
             return (
                 Vec::new(),
@@ -256,8 +265,13 @@ impl BatchRenameDialog {
         let (changes, error) = plan_renames(&entries, &find_text, &replace_text, keep_ext);
         for entry in entries.iter() {
             let old_name = &entry.display_name;
-            let new_name =
-                compute_new_name(old_name, &find_text, &replace_text, keep_ext, entry.is_directory());
+            let new_name = compute_new_name(
+                old_name,
+                &find_text,
+                &replace_text,
+                keep_ext,
+                entry.is_directory(),
+            );
             let changed = old_name != &new_name;
 
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -297,8 +311,10 @@ impl BatchRenameDialog {
             imp.status_label.remove_css_class("batch-rename-error");
             let count = changes.len();
             if count == 0 {
-                imp.status_label
-                    .set_text(&format!("{} items selected · no changes yet", entries.len()));
+                imp.status_label.set_text(&format!(
+                    "{} items selected · no changes yet",
+                    entries.len()
+                ));
                 imp.apply_button.set_sensitive(false);
             } else {
                 imp.status_label.set_text(&format!(

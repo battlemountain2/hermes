@@ -96,17 +96,15 @@ fn entry_from_info(location: Location, info: gio::FileInfo) -> FileEntry {
         (gio::FileType::SymbolicLink, _) => EntryKind::SymbolicLink,
         _ => EntryKind::Other,
     };
-    let trash_info = info
-        .attribute_byte_string("trash::orig-path")
-        .map(|orig| {
-            Box::new(crate::model::TrashInfo {
-                original_path: orig.to_string(),
-                deletion_date: info
-                    .attribute_string("trash::deletion-date")
-                    .map(|date| date.to_string())
-                    .filter(|date| !date.is_empty()),
-            })
-        });
+    let trash_info = info.attribute_byte_string("trash::orig-path").map(|orig| {
+        Box::new(crate::model::TrashInfo {
+            original_path: orig.to_string(),
+            deletion_date: info
+                .attribute_string("trash::deletion-date")
+                .map(|date| date.to_string())
+                .filter(|date| !date.is_empty()),
+        })
+    });
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
         music_tags: None,
         trash_info,

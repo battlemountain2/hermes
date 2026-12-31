@@ -355,11 +355,8 @@ impl ModeViews {
         }
         match self.mode {
             BrowserMode::Grid => {
-                let size = stepped_icon_size(
-                    &GRID_THUMBNAIL_SIZES,
-                    self.grid_thumbnail_size.get(),
-                    steps,
-                );
+                let size =
+                    stepped_icon_size(&GRID_THUMBNAIL_SIZES, self.grid_thumbnail_size.get(), steps);
                 self.set_grid_thumbnail_size(size);
             }
             BrowserMode::Explorer | BrowserMode::Columns => {
@@ -1828,8 +1825,7 @@ fn build_grid_pane(
         item.matches_query(query.as_str())
     });
     let filtered_model = gtk::FilterListModel::new(Some(model.clone()), Some(filter.clone()));
-    let new_folder_placeholder =
-        gio::ListStore::new::<super::browser::entry_row::EntryRowObject>();
+    let new_folder_placeholder = gio::ListStore::new::<super::browser::entry_row::EntryRowObject>();
     let flattened_models = gio::ListStore::new::<gio::ListModel>();
     flattened_models.append(&new_folder_placeholder.clone().upcast::<gio::ListModel>());
     flattened_models.append(&filtered_model.clone().upcast::<gio::ListModel>());
@@ -2378,7 +2374,11 @@ fn explorer_headings(
         [
             ("Name", SortKey::Name, EXPLORER_COLUMN_WIDTHS[0]),
             ("Size", SortKey::Size, EXPLORER_COLUMN_WIDTHS[1]),
-            ("Original location", SortKey::Type, EXPLORER_COLUMN_WIDTHS[2]),
+            (
+                "Original location",
+                SortKey::Type,
+                EXPLORER_COLUMN_WIDTHS[2],
+            ),
             ("Deleted", SortKey::Modified, EXPLORER_COLUMN_WIDTHS[3]),
         ]
     } else {
@@ -2390,10 +2390,7 @@ fn explorer_headings(
         ]
     };
 
-    for (index, (text, key, width)) in columns_spec
-    .into_iter()
-    .enumerate()
-    {
+    for (index, (text, key, width)) in columns_spec.into_iter().enumerate() {
         let cell = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         cell.add_css_class("explorer-heading-cell");
         register_explorer_column_cell(&columns, index, &cell);
@@ -2653,6 +2650,10 @@ fn explorer_navigation(browser: &Rc<Browser>) -> gtk::Box {
     actions
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explorer pane wires shared browser state slots directly"
+)]
 fn build_explorer_pane(
     browser: Rc<Browser>,
     single_click_previews: Rc<Cell<bool>>,
@@ -2695,8 +2696,7 @@ fn build_explorer_pane(
         *filter_query.borrow_mut() = entry.text().to_lowercase();
         filter.changed(gtk::FilterChange::Different);
     });
-    let new_folder_placeholder =
-        gio::ListStore::new::<super::browser::entry_row::EntryRowObject>();
+    let new_folder_placeholder = gio::ListStore::new::<super::browser::entry_row::EntryRowObject>();
     let flattened_models = gio::ListStore::new::<gio::ListModel>();
     flattened_models.append(&new_folder_placeholder.clone().upcast::<gio::ListModel>());
     flattened_models.append(&filtered_model.upcast::<gio::ListModel>());
@@ -3192,9 +3192,9 @@ fn collection_with_marquee(
                 return;
             };
             let (origin_x, origin_y) = origin.get();
-            let scroll_delta = scroll_for_update
-                .upgrade()
-                .map_or(0.0, |s| s.vadjustment().value() - origin_scroll_for_update.get());
+            let scroll_delta = scroll_for_update.upgrade().map_or(0.0, |s| {
+                s.vadjustment().value() - origin_scroll_for_update.get()
+            });
             let (offset_x, offset_y) = last_offset_for_update.get();
             let current_x = origin_x + offset_x;
             let current_y = origin_y + offset_y + scroll_delta;
@@ -3255,7 +3255,7 @@ fn collection_with_marquee(
                 }
                 true
             });
-            if !selected.equals(&*last_selected_for_update.borrow()) {
+            if !selected.equals(&last_selected_for_update.borrow()) {
                 last_selected_for_update.replace(selected.copy());
                 let mask = gtk::Bitset::new_range(0, selection_for_update.n_items());
                 selection_for_update.set_selection(&selected, &mask);
@@ -3322,8 +3322,10 @@ fn collection_with_marquee(
                         return glib::ControlFlow::Break;
                     };
                     let adj = scroll_tick.vadjustment();
-                    let next = (adj.value() + delta)
-                        .clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower()));
+                    let next = (adj.value() + delta).clamp(
+                        adj.lower(),
+                        (adj.upper() - adj.page_size()).max(adj.lower()),
+                    );
                     if (next - adj.value()).abs() > 0.1 {
                         adj.set_value(next);
                         apply_tick();

@@ -106,26 +106,25 @@ impl UndoHistory {
         self.entries.back().map(UndoEntry::description)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "Used by undo tests and Wave 2 UI"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Used by undo tests and Wave 2 UI")
+    )]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "Used by undo tests and Wave 2 UI"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Used by undo tests and Wave 2 UI")
+    )]
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
-    pub fn undo_with(
-        &mut self,
-        f: impl FnOnce(UndoEntry) -> bool,
-    ) -> Option<String> {
+    pub fn undo_with(&mut self, f: impl FnOnce(UndoEntry) -> bool) -> Option<String> {
         let entry = self.pop()?;
         let desc = entry.description();
-        if f(entry) {
-            Some(desc)
-        } else {
-            None
-        }
+        if f(entry) { Some(desc) } else { None }
     }
 }

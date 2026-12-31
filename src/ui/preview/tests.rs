@@ -222,7 +222,8 @@ fn desktop_fake_video_focus_never_resumes_music_and_releases_replaced_previews()
                 kind: EntryKind::File,
                 size: MetadataValue::Unknown,
                 modified_unix_seconds: MetadataValue::Unknown,
-                music_tags: None, trash_info: None,
+                music_tags: None,
+                trash_info: None,
             }))),
             _ => unreachable!(),
         }
@@ -288,7 +289,8 @@ fn desktop_preview_metadata_reformats_without_reloading_and_clears_recycled_valu
             kind: EntryKind::File,
             size,
             modified_unix_seconds: modified,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }))
     };
     let known = entry(
@@ -376,7 +378,8 @@ fn desktop_large_streaming_previews_reach_provider_without_lifting_image_limits(
     let drawer = super::PreviewDrawer::new(Rc::new(Pending(loads.clone())));
     let entry = |name: &str, size| {
         FileEntry(Rc::new(FileEntryInner {
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
             location: Location::local(format!("/generated-large-preview/{name}")),
             native_name: name.into(),
             display_name: name.into(),
@@ -424,7 +427,8 @@ fn desktop_completed_previews_recheck_format_and_size_settings_before_rendering(
     let ready = |size| Preview {
         request_id: PreviewRequestId(1),
         entry: FileEntry(std::rc::Rc::new(FileEntryInner {
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
             location: Location::local("/generated/never-decode.png"),
             native_name: "never-decode.png".into(),
             display_name: "never-decode.png".into(),
@@ -520,7 +524,8 @@ fn desktop_preview_fills_remaining_space_and_preserves_manual_divider_position()
             kind: crate::model::EntryKind::File,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         },
     )));
     pump(&window);
@@ -579,7 +584,8 @@ fn desktop_preview_preserves_request_lifecycle() {
         kind: crate::model::EntryKind::File,
         size: crate::model::MetadataValue::Unknown,
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     }));
     drawer.show(entry.clone());
     let request_id = drawer

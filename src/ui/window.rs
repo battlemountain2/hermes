@@ -1767,13 +1767,15 @@ fn install_keyboard_navigation(
             }
             return glib::Propagation::Stop;
         }
-        if control && !shift && !alt && matches!(key, gtk::gdk::Key::z | gtk::gdk::Key::Z) {
-            if !view.filter_has_focus()
-                && !view.location_has_focus()
-                && view.undo_last().is_some()
-            {
-                return glib::Propagation::Stop;
-            }
+        if control
+            && !shift
+            && !alt
+            && matches!(key, gtk::gdk::Key::z | gtk::gdk::Key::Z)
+            && !view.filter_has_focus()
+            && !view.location_has_focus()
+            && view.undo_last().is_some()
+        {
+            return glib::Propagation::Stop;
         }
         if control && shift && !alt && matches!(key, gtk::gdk::Key::p | gtk::gdk::Key::P) {
             preview_toggle.set_active(!preview_toggle.is_active());
@@ -3036,7 +3038,8 @@ impl SidebarState {
         self.install_reorder_controllers(&row, &favorite_key(&location));
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
         menu.add_css_class("folder-context-menu");
-        let unpin = sidebar_context_option(crate::assets::icons::PIN, "Remove from Favorites", false);
+        let unpin =
+            sidebar_context_option(crate::assets::icons::PIN, "Remove from Favorites", false);
         let properties = sidebar_context_option(crate::assets::icons::INFO, "Properties", false);
         menu.append(&unpin);
         menu.append(&properties);
@@ -3616,10 +3619,7 @@ fn attach_drive_space_badge(row: &gtk::Button, root: gio::File, drive_name: Stri
     let weak_row = row.downgrade();
     glib::MainContext::default().spawn_local(async move {
         let info = root
-            .query_filesystem_info_future(
-                "filesystem::free,filesystem::size",
-                glib::Priority::LOW,
-            )
+            .query_filesystem_info_future("filesystem::free,filesystem::size", glib::Priority::LOW)
             .await;
         if let Ok(info) = info
             && let Some(row) = weak_row.upgrade()
@@ -3815,7 +3815,12 @@ fn disconnect_volume(
         } else {
             Ok(())
         };
-        finish_drive_disconnect(&window, button.as_ref(), "Unable to disconnect drive", result);
+        finish_drive_disconnect(
+            &window,
+            button.as_ref(),
+            "Unable to disconnect drive",
+            result,
+        );
     });
 }
 
@@ -3841,7 +3846,12 @@ fn disconnect_mount(
                 )
                 .await
         };
-        finish_drive_disconnect(&window, button.as_ref(), "Unable to disconnect mount", result);
+        finish_drive_disconnect(
+            &window,
+            button.as_ref(),
+            "Unable to disconnect mount",
+            result,
+        );
     });
 }
 

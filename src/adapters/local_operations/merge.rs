@@ -415,7 +415,8 @@ fn entry(file: &gio::File, info: &gio::FileInfo) -> FileEntry {
             .modification_date_time()
             .map(|time| MetadataValue::Known(time.to_unix()))
             .unwrap_or(MetadataValue::Unknown),
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     }))
 }
 

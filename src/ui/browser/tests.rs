@@ -242,7 +242,8 @@ fn desktop_clipboard_feedback_is_compact_explicit_and_clears_on_replacement() {
         kind: EntryKind::File,
         size: crate::model::MetadataValue::Unknown,
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     }));
     view.state.copy_entries(std::slice::from_ref(&entry));
     assert_eq!(
@@ -319,7 +320,8 @@ fn desktop_context_menu_copies_single_and_multiple_files_to_clipboard() {
                         kind: EntryKind::File,
                         size: crate::model::MetadataValue::Unknown,
                         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                        music_tags: None, trash_info: None,
+                        music_tags: None,
+                        trash_info: None,
                     }))
                 })
                 .collect();
@@ -633,9 +635,7 @@ fn desktop_navigation_releases_discarded_presentations() {
                     .any(|(label, _)| label == "columns GListStore")
             );
             assert_eq!(
-                previous
-                    .iter()
-                    .any(|(label, _)| label == "grid GListStore"),
+                previous.iter().any(|(label, _)| label == "grid GListStore"),
                 mode == BrowserMode::Grid
             );
             assert_eq!(
@@ -779,7 +779,8 @@ fn desktop_transfer_outcomes_preserve_cut_clipboard() {
             kind: EntryKind::File,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }))
     };
     let first = entry("first");
@@ -1078,7 +1079,8 @@ fn desktop_search_snapshots_preserve_selection_in_every_view() {
             kind: EntryKind::File,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }))
     };
     for mode in [
@@ -1195,7 +1197,8 @@ fn desktop_song_activation_uses_the_registered_music_handler() {
                 kind: EntryKind::File,
                 size: crate::model::MetadataValue::Unknown,
                 modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                music_tags: None, trash_info: None,
+                music_tags: None,
+                trash_info: None,
             }));
             emit(crate::services::DirectoryEvent::Batch {
                 request_id: request.id,
@@ -1250,7 +1253,8 @@ fn inline_rename_selects_the_stem_but_keeps_the_extension() {
 #[test]
 fn delete_confirmation_labels_distinguish_files_and_folders() {
     let file = crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
         location: Location::local("/fixture/file.txt"),
         native_name: "file.txt".into(),
         display_name: "file.txt".into(),
@@ -1259,7 +1263,8 @@ fn delete_confirmation_labels_distinguish_files_and_folders() {
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
     }));
     let folder = crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
         location: Location::local("/fixture/folder"),
         native_name: "folder".into(),
         display_name: "folder".into(),
@@ -1292,7 +1297,8 @@ fn only_the_trash_root_uses_the_aggregate_properties_size() {
 fn quick_preview_is_offered_only_for_supported_files() {
     let entry = |name: &str, kind| {
         crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
             location: Location::local(format!("/fixture/{name}")),
             native_name: name.into(),
             display_name: name.into(),
@@ -1371,7 +1377,8 @@ fn local_file_drops_prefer_move_while_external_drops_prefer_copy() {
 fn multi_selection_summary_lists_at_most_three_names() {
     let entry = |name: &str| {
         crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
             location: Location::local(format!("/fixture/{name}")),
             native_name: name.into(),
             display_name: name.into(),
@@ -1563,7 +1570,8 @@ fn music_context_actions_require_an_audio_only_selection() {
             kind,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }))
     };
     let track = entry("track.flac", EntryKind::File);
@@ -1644,7 +1652,8 @@ fn desktop_hover_peek_lifecycle() {
                         kind: EntryKind::Directory,
                         size: crate::model::MetadataValue::Unknown,
                         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-                        music_tags: None, trash_info: None,
+                        music_tags: None,
+                        trash_info: None,
                     }))
                 })
                 .collect();

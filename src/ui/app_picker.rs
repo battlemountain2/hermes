@@ -234,7 +234,9 @@ pub(super) fn present(
         {
             failures.push(format!("Could not save the default application: {error}"));
         }
-        let folder = file_for_response.path().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+        let folder = file_for_response
+            .path()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()));
         let previous = match (folder, std::env::current_dir()) {
             (Some(folder), Ok(previous)) if std::env::set_current_dir(&folder).is_ok() => {
                 Some(previous)

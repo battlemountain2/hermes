@@ -22,7 +22,8 @@ impl Request {
             kind: EntryKind::File,
             size: crate::model::MetadataValue::Unknown,
             modified_unix_seconds: crate::model::MetadataValue::Unknown,
-            music_tags: None, trash_info: None,
+            music_tags: None,
+            trash_info: None,
         }));
         (self.emit)(DirectoryEvent::Batch {
             request_id: self.directory.id,

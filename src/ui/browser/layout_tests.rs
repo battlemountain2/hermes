@@ -110,7 +110,8 @@ fn desktop_last_column_fills_resized_preview_boundary_without_feedback() {
         kind: EntryKind::File,
         size: crate::model::MetadataValue::Unknown,
         modified_unix_seconds: crate::model::MetadataValue::Unknown,
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
     })));
     pump(&window);
     for count in 1..=3 {

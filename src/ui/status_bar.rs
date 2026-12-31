@@ -123,7 +123,10 @@ impl StatusBar {
 
     #[cfg(test)]
     pub fn update_selection(&self, count: usize, total_bytes: u64) {
-        self.update_selection_with_size(count, (count > 0 && total_bytes > 0).then_some(total_bytes));
+        self.update_selection_with_size(
+            count,
+            (count > 0 && total_bytes > 0).then_some(total_bytes),
+        );
     }
 
     pub fn update_selection_with_size(&self, count: usize, total_bytes: Option<u64>) {

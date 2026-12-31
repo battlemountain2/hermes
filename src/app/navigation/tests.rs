@@ -315,7 +315,8 @@ fn search_snapshots_do_not_accumulate_superseded_top_results() {
 
 fn named_entry(path: &str, name: &str) -> FileEntry {
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
         location: location(path),
         native_name: OsString::from(name),
         display_name: name.into(),
@@ -916,7 +917,8 @@ fn changing_sort_preferences_only_reorders_the_target_column() {
 
 fn named_file_entry(path: &str, name: &str) -> FileEntry {
     crate::model::FileEntry(std::rc::Rc::new(crate::model::FileEntryInner {
-        music_tags: None, trash_info: None,
+        music_tags: None,
+        trash_info: None,
         location: location(path),
         native_name: OsString::from(name),
         display_name: name.into(),
@@ -1000,7 +1002,12 @@ fn parallel_sort_matches_direct_comparator_on_large_directory() {
         })
         .collect();
     let mut parallel = direct.clone();
-    for key in [SortKey::Name, SortKey::Type, SortKey::Size, SortKey::Modified] {
+    for key in [
+        SortKey::Name,
+        SortKey::Type,
+        SortKey::Size,
+        SortKey::Modified,
+    ] {
         for dir in [SortDirection::Ascending, SortDirection::Descending] {
             let prefs = ViewPreferences {
                 sort_key: key,
