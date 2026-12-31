@@ -1,0 +1,4 @@
+[env]
+# GTK 4 already needs the system libjpeg-turbo on Arch, so link that copy. Distributions older than
+# libjpeg-turbo 3.0 set TURBOJPEG_SOURCE=vendor, which needs cmake and nasm at build time.
+TURBOJPEG_SOURCE = "pkg-config"

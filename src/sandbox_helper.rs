@@ -166,6 +166,9 @@ pub(crate) fn render_image(path: &Path, size: i32) -> Result<Vec<u8>, String> {
     {
         return Ok(png);
     }
+    if let Some(png) = jpeg::scaled_render(path, size) {
+        return Ok(png);
+    }
     if let Some((width, height)) = sniff::image_dimensions(path)
         && sniff::exceeds_decoded_frame_budget(width, height)
     {
@@ -184,11 +187,6 @@ pub(crate) fn render_image(path: &Path, size: i32) -> Result<Vec<u8>, String> {
             return render_imagemagick(path, size);
         }
         return Err("Image dimensions exceed the decoded frame budget".to_owned());
-    }
-    if size > 256
-        && let Some(png) = jpeg::scaled_preview(path, size)
-    {
-        return Ok(png);
     }
     // Prefer the bounded external decoder while glycin can inherit Strata's file-size limit and
     // receive SIGXFSZ when allocating shared memory for large decoded JPEG pixel buffers.

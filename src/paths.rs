@@ -107,8 +107,9 @@ pub(crate) fn waveform_cache_dir() -> PathBuf {
     cache_dir().join("music-waveforms")
 }
 
+/// Raise the number when a renderer fix must replace thumbnails already on disk.
 pub(crate) fn thumbnails_cache_dir() -> PathBuf {
-    cache_dir().join("thumbnails-rgba-v1")
+    cache_dir().join("thumbnails-rgba-v2")
 }
 
 pub(crate) fn office_pdf_cache_dir() -> PathBuf {

@@ -11,7 +11,7 @@ source=("hermes-${_commit}.tar")
 sha256sums=('@SOURCE_SHA256@')
 depends=('glibc' 'libgcc' 'cairo' 'fontconfig' 'gdk-pixbuf2' 'glib2'
          'gstreamer' 'gst-plugins-base' 'gtk4>=4.12' 'gtksourceview5'
-         'libheif>=1.17' 'pango' 'poppler-glib' 'bubblewrap' 'util-linux')
+         'libheif>=1.17' 'libjpeg-turbo>=3.0' 'pango' 'poppler-glib' 'bubblewrap' 'util-linux')
 makedepends=('rustup' 'pkgconf' 'python')
 optdepends=('ffmpeg: audio/video metadata and isolated playback'
             'gst-libav: additional GStreamer media codecs'

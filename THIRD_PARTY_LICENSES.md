@@ -24,6 +24,14 @@ The font is distributed unmodified. Strata materializes the embedded font in its
 
 The SVGs retain Lucide geometry. Their foreground color was changed from `currentColor` to GTK's symbolic foreground color so GTK can recolor them according to the active theme.
 
+## libjpeg-turbo
+
+- Project: <https://github.com/libjpeg-turbo/libjpeg-turbo>
+- License: IJG and BSD-3-Clause
+- Use: linked from the system by default. Builds made with `TURBOJPEG_SOURCE=vendor` contain a static copy.
+
+This software is based in part on the work of the Independent JPEG Group.
+
 ## Rust dependencies
 
 Rust dependency licenses are declared in each package's metadata and are validated in CI with `cargo-deny`. To review the current dependency graph locally, run:
